@@ -37,6 +37,8 @@ import com.example.engine.RuleEngine
 import com.example.engine.ScreenGuardDetector
 import com.example.engine.SocketUidResolver
 import com.example.engine.TunnelAppPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,7 +69,11 @@ class LocalFirewallVpnService : VpnService() {
         private const val VIRTUAL_DNS_V6 = "fd00:111:222::2"
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, _ ->
+        runCatching { tunInterface?.close() }
+        tunInterface = null
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceExceptionHandler)
     private val tunnelMutex = Mutex()
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetLoopJob: Job? = null
@@ -141,10 +147,10 @@ class LocalFirewallVpnService : VpnService() {
         ensureNotificationChannel()
 
         val pm = getSystemService(PowerManager::class.java)
-        isScreenOff.set(pm?.isInteractive == false)
+        isScreenOff.set(runCatching { pm?.isInteractive == false }.getOrDefault(false))
 
         val cm = getSystemService(ConnectivityManager::class.java)
-        val initialCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val initialCaps = runCatching { cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) } }.getOrNull()
         val initialTransport = if (initialCaps != null) classifyNetwork(initialCaps) else NetworkTransportType.WIFI
         currentNetworkTransport.set(initialTransport)
         runCatching { cm?.registerDefaultNetworkCallback(networkCallback) }
@@ -153,13 +159,15 @@ class LocalFirewallVpnService : VpnService() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
         }
-        ContextCompat.registerReceiver(
-            this,
-            screenStateReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-        screenGuardDetector.startMonitoring()
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+        runCatching { screenGuardDetector.startMonitoring() }
 
         settingsObserverJob = serviceScope.launch {
             repository.settingsFlow.collect { latest ->
@@ -175,32 +183,40 @@ class LocalFirewallVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 serviceScope.launch {
-                    repository.preferences.setVpnDesiredEnabled(false)
+                    runCatching { repository.preferences.setVpnDesiredEnabled(false) }
                     stopTunnel()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
                     stopSelf()
                 }
                 return START_NOT_STICKY
             }
 
             ACTION_RELOAD -> {
+                // Promote to foreground synchronously in case caller used startForegroundService.
+                startForegroundWithType(liveSettings)
                 serviceScope.launch {
-                    val settings = repository.preferences.getSnapshot()
+                    val settings = runCatching { repository.preferences.getSnapshot() }.getOrDefault(liveSettings)
                     liveSettings = settings
                     if (settings.vpnCurrentlyRunning || settings.vpnDesiredEnabled) {
                         restartTunnel(settings)
+                    } else {
+                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        stopSelf()
                     }
                 }
                 return START_STICKY
             }
 
             else -> {
+                // Call startForeground synchronously inside onStartCommand to avoid ForegroundServiceDidNotStartInTimeException.
+                startForegroundWithType(liveSettings)
                 serviceScope.launch {
-                    val settings = repository.preferences.getSnapshot()
+                    val settings = runCatching { repository.preferences.getSnapshot() }.getOrDefault(liveSettings)
                     liveSettings = settings
-                    startForegroundWithType(settings)
-                    repository.preferences.setVpnDesiredEnabled(true)
-                    repository.preferences.setCurrentNetworkTransport(currentNetworkTransport.get().name)
+                    runCatching {
+                        repository.preferences.setVpnDesiredEnabled(true)
+                        repository.preferences.setCurrentNetworkTransport(currentNetworkTransport.get().name)
+                    }
                     restartTunnel(settings)
                 }
                 return START_STICKY
@@ -267,20 +283,25 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private fun startForegroundWithType(settings: FirewallSettings) {
+        ensureNotificationChannel()
         val notification = buildNotification(
             settings = settings,
             blockedCount = liveBlockedCounter.get(),
             screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get(),
             networkType = currentNetworkTransport.get()
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.onFailure {
+            runCatching { startForeground(NOTIFICATION_ID, notification) }
         }
     }
 
@@ -312,44 +333,25 @@ class LocalFirewallVpnService : VpnService() {
             Manifest.permission.INTERNET
         ) == PackageManager.PERMISSION_GRANTED
 
-        val builder = Builder()
-            .setSession(getString(R.string.app_name))
-            .setMtu(1500)
-            .addAddress(TUN_IPV4, 24)
-            .addDnsServer(VIRTUAL_DNS_V4)
-            .addAddress(TUN_IPV6, 64)
-            .addDnsServer(VIRTUAL_DNS_V6)
-            .setBlocking(true)
+        // Try dual-stack IPv4+IPv6 first; fall back to IPv4-only on IPv6-disabled kernels/carriers.
+        val pfd = establishTunnel(
+            includeIpv6 = true,
+            hasInternetPermission = hasInternetPermission,
+            settings = settings,
+            ruleBundle = ruleBundle,
+            policy = policy
+        ) ?: establishTunnel(
+            includeIpv6 = false,
+            hasInternetPermission = hasInternetPermission,
+            settings = settings,
+            ruleBundle = ruleBundle,
+            policy = policy
+        )
 
-        if (hasInternetPermission) {
-            builder.addRoute("0.0.0.0", 0)
-            builder.addRoute("::", 0)
-        } else {
-            builder.addRoute(VIRTUAL_DNS_V4, 32)
-            builder.addRoute(VIRTUAL_DNS_V6, 128)
-            ruleBundle.cidrAdRanges.forEach { cidr ->
-                val parts = cidr.cidr.split('/')
-                if (parts.size == 2) {
-                    val prefix = parts[1].toIntOrNull()
-                    if (prefix != null) {
-                        runCatching { builder.addRoute(parts[0], prefix) }
-                    }
-                }
-            }
-            if (settings.blockDoHBypassEnabled) {
-                RuleEngine.PUBLIC_DNS_BYPASS_IPS.forEach { ip ->
-                    val prefix = if (ip.contains(':')) 128 else 32
-                    runCatching { builder.addRoute(ip, prefix) }
-                }
-            }
-        }
-
-        BankingBypassManager.applyExclusionsToVpnBuilder(builder, policy)
-
-        val pfd = runCatching { builder.establish() }.getOrNull()
         if (pfd == null) {
-            repository.preferences.setVpnRunning(false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            runCatching { repository.preferences.setVpnRunning(false) }
+            runCatching { repository.preferences.setVpnDesiredEnabled(false) }
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
             stopSelf()
             return@withLock
         }
@@ -369,6 +371,61 @@ class LocalFirewallVpnService : VpnService() {
             )
         }
     }
+
+    private fun establishTunnel(
+        includeIpv6: Boolean,
+        hasInternetPermission: Boolean,
+        settings: FirewallSettings,
+        ruleBundle: com.example.engine.LocalRuleBundle,
+        policy: TunnelAppPolicy
+    ): ParcelFileDescriptor? = runCatching {
+        val builder = Builder()
+            .setSession(getString(R.string.app_name))
+            .setMtu(1500)
+            .addAddress(TUN_IPV4, 24)
+            .addDnsServer(VIRTUAL_DNS_V4)
+            .setBlocking(true)
+
+        if (includeIpv6) {
+            runCatching {
+                builder.addAddress(TUN_IPV6, 64)
+                builder.addDnsServer(VIRTUAL_DNS_V6)
+            }
+        }
+
+        if (hasInternetPermission) {
+            builder.addRoute("0.0.0.0", 0)
+            if (includeIpv6) {
+                runCatching { builder.addRoute("::", 0) }
+            }
+        } else {
+            builder.addRoute(VIRTUAL_DNS_V4, 32)
+            if (includeIpv6) {
+                runCatching { builder.addRoute(VIRTUAL_DNS_V6, 128) }
+            }
+            ruleBundle.cidrAdRanges.forEach { cidr ->
+                val parts = cidr.cidr.split('/')
+                if (parts.size == 2) {
+                    val prefix = parts[1].toIntOrNull()
+                    if (prefix != null) {
+                        runCatching { builder.addRoute(parts[0], prefix) }
+                    }
+                }
+            }
+            if (settings.blockDoHBypassEnabled) {
+                RuleEngine.PUBLIC_DNS_BYPASS_IPS.forEach { ip ->
+                    val isV6 = ip.contains(':')
+                    if (!isV6 || includeIpv6) {
+                        val prefix = if (isV6) 128 else 32
+                        runCatching { builder.addRoute(ip, prefix) }
+                    }
+                }
+            }
+        }
+
+        BankingBypassManager.applyExclusionsToVpnBuilder(builder, policy)
+        builder.establish()
+    }.getOrNull()
 
     private fun schedulePaymentSafeModeAutoRestore(settings: FirewallSettings) {
         safeModeTimerJob?.cancel()
@@ -425,7 +482,8 @@ class LocalFirewallVpnService : VpnService() {
             if (length < 0) break
             if (length == 0) continue
 
-            val ipHeader = DnsPacketParser.extractIpHeader(buffer, length) ?: continue
+            try {
+                val ipHeader = DnsPacketParser.extractIpHeader(buffer, length) ?: continue
             val owner = socketUidResolver.resolveOwner(
                 srcIp = ipHeader.sourceIp,
                 srcPort = ipHeader.sourcePort,
@@ -593,6 +651,11 @@ class LocalFirewallVpnService : VpnService() {
                     companyName = domainVerdict.companyName,
                     trackerCategory = domainVerdict.trackerCategory
                 )
+            }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Ignore malformed packets or transient socket/DB glitches without dropping the VPN loop.
             }
         }
     }

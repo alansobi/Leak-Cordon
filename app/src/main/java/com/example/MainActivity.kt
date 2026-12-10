@@ -161,15 +161,21 @@ private fun LeakCordonAppShell(
         }
     }
 
+    val startOrRequestVpnPermission: () -> Unit = {
+        runCatching {
+            val prepareIntent = VpnService.prepare(context)
+            if (prepareIntent != null) {
+                vpnPermissionLauncher.launch(prepareIntent)
+            } else {
+                viewModel.startVpnService()
+            }
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        val prepareIntent = VpnService.prepare(context)
-        if (prepareIntent != null) {
-            vpnPermissionLauncher.launch(prepareIntent)
-        } else {
-            viewModel.startVpnService()
-        }
+        startOrRequestVpnPermission()
     }
 
     val requestStartCordon: () -> Unit = {
@@ -180,14 +186,13 @@ private fun LeakCordonAppShell(
             ) != PackageManager.PERMISSION_GRANTED
 
         if (needsNotificationPerm) {
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            val prepareIntent = VpnService.prepare(context)
-            if (prepareIntent != null) {
-                vpnPermissionLauncher.launch(prepareIntent)
-            } else {
-                viewModel.startVpnService()
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }.onFailure {
+                startOrRequestVpnPermission()
             }
+        } else {
+            startOrRequestVpnPermission()
         }
     }
 

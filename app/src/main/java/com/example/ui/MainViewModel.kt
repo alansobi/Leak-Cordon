@@ -191,7 +191,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(ctx, LocalFirewallVpnService::class.java).apply {
             action = LocalFirewallVpnService.ACTION_START
         }
-        ctx.startForegroundService(intent)
+        runCatching {
+            androidx.core.content.ContextCompat.startForegroundService(ctx, intent)
+        }.onFailure { err ->
+            exportOutcome.value = ExportOutcome(
+                message = "Unable to start local shield: ${err.message ?: "foreground service restricted"}"
+            )
+        }
     }
 
     fun stopVpnService() {
@@ -199,7 +205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(ctx, LocalFirewallVpnService::class.java).apply {
             action = LocalFirewallVpnService.ACTION_STOP
         }
-        ctx.startService(intent)
+        runCatching { ctx.startService(intent) }
     }
 
     private fun reloadVpnIfRunning() {
@@ -208,7 +214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val intent = Intent(ctx, LocalFirewallVpnService::class.java).apply {
                 action = LocalFirewallVpnService.ACTION_RELOAD
             }
-            ctx.startService(intent)
+            runCatching { ctx.startService(intent) }
         }
     }
 
