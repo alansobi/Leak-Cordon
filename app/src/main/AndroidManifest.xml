@@ -2,7 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Essential 100% offline permissions only (no INTERNET permission — zero cloud exfiltration) -->
+    <!-- Local-only filtering (zero cloud/telemetry endpoints); INTERNET is used solely by VpnService.protect() to forward allowed DNS queries upstream -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -84,12 +85,13 @@
             </intent-filter>
         </receiver>
 
-        <!-- Auto-quarantine newly installed non-banking apps until user approves -->
+        <!-- Auto-quarantine newly installed non-banking apps and prune uninstalled packages -->
         <receiver
             android:name=".receiver.PackageAddedReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REMOVED" />
                 <data android:scheme="package" />
             </intent-filter>
         </receiver>

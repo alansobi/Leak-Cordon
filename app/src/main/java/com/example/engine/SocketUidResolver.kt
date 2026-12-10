@@ -38,7 +38,10 @@ class SocketUidResolver(context: Context) {
         appRuleMap: Map<String, AppRuleEntity> = emptyMap()
     ): ResolvedSocketOwner {
         val cm = connectivityManager
-        if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        if (cm == null ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (protocol != DnsPacketParser.PROTO_TCP && protocol != DnsPacketParser.PROTO_UDP)
+        ) {
             return SYSTEM_FALLBACK
         }
 

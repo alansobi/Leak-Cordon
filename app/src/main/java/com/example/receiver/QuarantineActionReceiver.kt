@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import com.example.data.AppDatabase
 import com.example.data.prefs.FirewallPreferences
 import com.example.vpn.LocalFirewallVpnService
@@ -66,7 +67,7 @@ class QuarantineActionReceiver : BroadcastReceiver() {
             val reloadIntent = Intent(context, LocalFirewallVpnService::class.java).apply {
                 action = LocalFirewallVpnService.ACTION_RELOAD
             }
-            runCatching { context.startService(reloadIntent) }
+            runCatching { ContextCompat.startForegroundService(context, reloadIntent) }
         }
     }
 

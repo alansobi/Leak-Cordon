@@ -247,16 +247,45 @@ class RuleEngine(
         cnameTargets: List<String>,
         customRules: List<CustomDomainRuleEntity> = emptyList(),
         strictMode: Boolean = true,
-        paymentSafeMode: Boolean = false
+        paymentSafeMode: Boolean = false,
+        oemTelemetryOverride: Boolean? = null
     ): DomainVerdict {
         val cleanQuery = queryDomain.trim().trimEnd('.').lowercase()
+
+        // Honor custom rules for the queried domain first
+        val queryCustom = findMatchingCustomRule(cleanQuery, customRules)
+        if (queryCustom != null) {
+            return if (queryCustom.ruleType == "ALLOW") {
+                DomainVerdict(cleanQuery, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = queryCustom.domain)
+            } else {
+                DomainVerdict(cleanQuery, blocked = true, blockReason = BlockReason.CUSTOM_RULE, matchedRule = queryCustom.domain)
+            }
+        }
+
         if (findSuffixMatch(cleanQuery, essentialWhitelist) != null) {
             return DomainVerdict(cleanQuery, blocked = false, blockReason = BlockReason.WHITELISTED, matchedRule = cleanQuery)
         }
 
+        val blockOem = oemTelemetryOverride ?: oemTelemetryEnabled
+
         for (rawTarget in cnameTargets) {
             val target = rawTarget.trim().trimEnd('.').lowercase()
             if (target.isEmpty()) continue
+
+            val targetCustom = findMatchingCustomRule(target, customRules)
+            if (targetCustom != null) {
+                return if (targetCustom.ruleType == "ALLOW") {
+                    DomainVerdict(cleanQuery, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = targetCustom.domain)
+                } else {
+                    DomainVerdict(
+                        domain = cleanQuery,
+                        blocked = true,
+                        blockReason = BlockReason.CNAME_CLOAK,
+                        matchedRule = "$target (${targetCustom.domain})"
+                    )
+                }
+            }
+
             val targetCompany = lookupCompanyInfo(target) ?: lookupCompanyInfo(cleanQuery)
 
             val cloakMatch = findSuffixMatch(target, cnameCloakRoots)
@@ -272,6 +301,19 @@ class RuleEngine(
             }
 
             if (!paymentSafeMode) {
+                if (blockOem) {
+                    val oemMatch = findSuffixMatch(target, oemTelemetryHosts)
+                    if (oemMatch != null) {
+                        return DomainVerdict(
+                            domain = cleanQuery,
+                            blocked = true,
+                            blockReason = BlockReason.CNAME_CLOAK,
+                            matchedRule = "$target ($oemMatch)",
+                            companyName = targetCompany?.company ?: "Device OEM",
+                            trackerCategory = targetCompany?.category ?: "OEM Telemetry"
+                        )
+                    }
+                }
                 val hostMatch = findSuffixMatch(target, blockedHosts)
                 if (hostMatch != null) {
                     return DomainVerdict(
@@ -354,9 +396,12 @@ class RuleEngine(
         domain: String,
         rules: List<CustomDomainRuleEntity>
     ): CustomDomainRuleEntity? {
-        val exact = rules.firstOrNull { it.domain.lowercase() == domain }
-        if (exact != null) return exact
-        return rules.firstOrNull { rule ->
+        if (rules.isEmpty()) return null
+        val exactMatch = rules.firstOrNull { it.domain.lowercase() == domain && it.ruleType == "ALLOW" }
+            ?: rules.firstOrNull { it.domain.lowercase() == domain }
+        if (exactMatch != null) return exactMatch
+
+        val matched = rules.filter { rule ->
             val raw = rule.domain.trim()
             when {
                 raw.startsWith("regex:", ignoreCase = true) -> {
@@ -375,6 +420,7 @@ class RuleEngine(
                 }
             }
         }
+        return matched.firstOrNull { it.ruleType == "ALLOW" } ?: matched.firstOrNull()
     }
 
     private fun findSuffixMatch(domain: String, set: HashSet<String>): String? {

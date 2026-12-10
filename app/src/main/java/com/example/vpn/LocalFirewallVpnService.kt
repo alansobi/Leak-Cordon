@@ -44,12 +44,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -67,6 +71,9 @@ class LocalFirewallVpnService : VpnService() {
         private const val VIRTUAL_DNS_V4 = "10.111.222.2"
         private const val TUN_IPV6 = "fd00:111:222::1"
         private const val VIRTUAL_DNS_V6 = "fd00:111:222::2"
+
+        @Volatile
+        var isTunnelActive: Boolean = false
     }
 
     private val serviceExceptionHandler = CoroutineExceptionHandler { _, _ ->
@@ -75,15 +82,46 @@ class LocalFirewallVpnService : VpnService() {
     }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceExceptionHandler)
     private val tunnelMutex = Mutex()
+    private val tunWriteLock = Any()
+    private val dnsInFlightSemaphore = Semaphore(32)
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetLoopJob: Job? = null
     private var safeModeTimerJob: Job? = null
     private var settingsObserverJob: Job? = null
+    private var customRulesObserverJob: Job? = null
+    private var logConsumerJob: Job? = null
+
+    @Volatile
+    private var tunProxy: TunSessionProxy? = null
 
     private lateinit var repository: LeakCordonRepository
     private lateinit var screenGuardDetector: ScreenGuardDetector
     private lateinit var socketUidResolver: SocketUidResolver
     private lateinit var sharedRuleEngine: RuleEngine
+
+    private data class CachedDnsEntry(
+        val payload: ByteArray,
+        val expiresAtMs: Long
+    )
+
+    private data class PendingTrafficLog(
+        val appName: String,
+        val packageName: String,
+        val domain: String,
+        val queryType: String,
+        val isBlocked: Boolean,
+        val blockReason: BlockReason,
+        val companyName: String?,
+        val trackerCategory: String?
+    )
+
+    private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
+    private val blockedFlowLogCooldown = ConcurrentHashMap<String, Long>()
+    private val cachedSystemDnsServers = AtomicReference<List<String>>(emptyList())
+    private val logChannel = Channel<PendingTrafficLog>(
+        capacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
 
     private val isScreenOff = AtomicBoolean(false)
     private val currentNetworkTransport = AtomicReference(NetworkTransportType.WIFI)
@@ -92,6 +130,9 @@ class LocalFirewallVpnService : VpnService() {
 
     @Volatile
     private var liveSettings: FirewallSettings = FirewallSettings()
+
+    @Volatile
+    private var liveCustomRules: List<CustomDomainRuleEntity> = emptyList()
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -113,10 +154,20 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+        }
+
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+            if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+
             val detected = classifyNetwork(networkCapabilities)
             val previous = currentNetworkTransport.getAndSet(detected)
             if (previous != detected) {
+                dnsCache.clear()
                 serviceScope.launch {
                     repository.preferences.setCurrentNetworkTransport(detected.name)
                     onDynamicEnvironmentChanged(rebuildTunnel = true)
@@ -126,10 +177,13 @@ class LocalFirewallVpnService : VpnService() {
 
         override fun onLost(network: Network) {
             val cm = getSystemService(ConnectivityManager::class.java)
+            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
             val activeCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
             val detected = if (activeCaps != null) classifyNetwork(activeCaps) else NetworkTransportType.OTHER
             val previous = currentNetworkTransport.getAndSet(detected)
             if (previous != detected) {
+                dnsCache.clear()
                 serviceScope.launch {
                     repository.preferences.setCurrentNetworkTransport(detected.name)
                     onDynamicEnvironmentChanged(rebuildTunnel = true)
@@ -150,8 +204,13 @@ class LocalFirewallVpnService : VpnService() {
         isScreenOff.set(runCatching { pm?.isInteractive == false }.getOrDefault(false))
 
         val cm = getSystemService(ConnectivityManager::class.java)
+        cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
         val initialCaps = runCatching { cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) } }.getOrNull()
-        val initialTransport = if (initialCaps != null) classifyNetwork(initialCaps) else NetworkTransportType.WIFI
+        val initialTransport = if (initialCaps != null && !initialCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            classifyNetwork(initialCaps)
+        } else {
+            NetworkTransportType.WIFI
+        }
         currentNetworkTransport.set(initialTransport)
         runCatching { cm?.registerDefaultNetworkCallback(networkCallback) }
 
@@ -175,6 +234,29 @@ class LocalFirewallVpnService : VpnService() {
                 // Instant dynamic toggle without restarting the VPN tunnel:
                 sharedRuleEngine.oemTelemetryEnabled =
                     latest.oemTelemetryBlockingEnabled || latest.protectionMode == ProtectionMode.STRICT_LOCKDOWN
+            }
+        }
+
+        customRulesObserverJob = serviceScope.launch {
+            repository.customDomainRulesFlow.collect { latestRules ->
+                liveCustomRules = latestRules
+            }
+        }
+
+        logConsumerJob = serviceScope.launch {
+            for (item in logChannel) {
+                runCatching {
+                    repository.logTrafficEvent(
+                        appName = item.appName,
+                        packageName = item.packageName,
+                        domain = item.domain,
+                        queryType = item.queryType,
+                        isBlocked = item.isBlocked,
+                        blockReason = item.blockReason,
+                        companyName = item.companyName,
+                        trackerCategory = item.trackerCategory
+                    )
+                }
             }
         }
     }
@@ -235,9 +317,17 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        isTunnelActive = false
         settingsObserverJob?.cancel()
+        customRulesObserverJob?.cancel()
         safeModeTimerJob?.cancel()
         packetLoopJob?.cancel()
+        logConsumerJob?.cancel()
+        runCatching { tunProxy?.close() }
+        tunProxy = null
+        runCatching { logChannel.close() }
+        dnsCache.clear()
+        blockedFlowLogCooldown.clear()
         val cm = getSystemService(ConnectivityManager::class.java)
         runCatching { cm?.unregisterNetworkCallback(networkCallback) }
         runCatching { unregisterReceiver(screenStateReceiver) }
@@ -307,8 +397,12 @@ class LocalFirewallVpnService : VpnService() {
 
     private suspend fun restartTunnel(settings: FirewallSettings) = tunnelMutex.withLock {
         stopTunnelInternal()
+        dnsCache.clear()
         schedulePaymentSafeModeAutoRestore(settings)
         startForegroundWithType(settings)
+
+        val cm = getSystemService(ConnectivityManager::class.java)
+        cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
 
         val ruleBundle = repository.getLocalRuleBundle()
         sharedRuleEngine.oemTelemetryEnabled =
@@ -317,6 +411,7 @@ class LocalFirewallVpnService : VpnService() {
         val appRules = repository.getAllAppRulesOnce()
         val appRuleMap = appRules.associateBy { it.packageName }
         val customRules = repository.getCustomDomainRulesOnce()
+        liveCustomRules = customRules
         val networkType = currentNetworkTransport.get()
 
         val policy = BankingBypassManager.buildTunnelPolicy(
@@ -336,19 +431,14 @@ class LocalFirewallVpnService : VpnService() {
         // Try dual-stack IPv4+IPv6 first; fall back to IPv4-only on IPv6-disabled kernels/carriers.
         val pfd = establishTunnel(
             includeIpv6 = true,
-            hasInternetPermission = hasInternetPermission,
-            settings = settings,
-            ruleBundle = ruleBundle,
             policy = policy
         ) ?: establishTunnel(
             includeIpv6 = false,
-            hasInternetPermission = hasInternetPermission,
-            settings = settings,
-            ruleBundle = ruleBundle,
             policy = policy
         )
 
         if (pfd == null) {
+            isTunnelActive = false
             runCatching { repository.preferences.setVpnRunning(false) }
             runCatching { repository.preferences.setVpnDesiredEnabled(false) }
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -357,6 +447,7 @@ class LocalFirewallVpnService : VpnService() {
         }
 
         tunInterface = pfd
+        isTunnelActive = true
         repository.preferences.setVpnRunning(true)
 
         packetLoopJob = serviceScope.launch {
@@ -366,7 +457,6 @@ class LocalFirewallVpnService : VpnService() {
                 ruleEngine = sharedRuleEngine,
                 appRuleMap = appRuleMap,
                 policy = policy,
-                customRules = customRules,
                 networkType = networkType
             )
         }
@@ -374,52 +464,21 @@ class LocalFirewallVpnService : VpnService() {
 
     private fun establishTunnel(
         includeIpv6: Boolean,
-        hasInternetPermission: Boolean,
-        settings: FirewallSettings,
-        ruleBundle: com.example.engine.LocalRuleBundle,
         policy: TunnelAppPolicy
     ): ParcelFileDescriptor? = runCatching {
         val builder = Builder()
             .setSession(getString(R.string.app_name))
-            .setMtu(1500)
+            .setMtu(1400)
             .addAddress(TUN_IPV4, 24)
             .addDnsServer(VIRTUAL_DNS_V4)
+            .addRoute("0.0.0.0", 0)
             .setBlocking(true)
 
         if (includeIpv6) {
             runCatching {
                 builder.addAddress(TUN_IPV6, 64)
                 builder.addDnsServer(VIRTUAL_DNS_V6)
-            }
-        }
-
-        if (hasInternetPermission) {
-            builder.addRoute("0.0.0.0", 0)
-            if (includeIpv6) {
-                runCatching { builder.addRoute("::", 0) }
-            }
-        } else {
-            builder.addRoute(VIRTUAL_DNS_V4, 32)
-            if (includeIpv6) {
-                runCatching { builder.addRoute(VIRTUAL_DNS_V6, 128) }
-            }
-            ruleBundle.cidrAdRanges.forEach { cidr ->
-                val parts = cidr.cidr.split('/')
-                if (parts.size == 2) {
-                    val prefix = parts[1].toIntOrNull()
-                    if (prefix != null) {
-                        runCatching { builder.addRoute(parts[0], prefix) }
-                    }
-                }
-            }
-            if (settings.blockDoHBypassEnabled) {
-                RuleEngine.PUBLIC_DNS_BYPASS_IPS.forEach { ip ->
-                    val isV6 = ip.contains(':')
-                    if (!isV6 || includeIpv6) {
-                        val prefix = if (isV6) 128 else 32
-                        runCatching { builder.addRoute(ip, prefix) }
-                    }
-                }
+                builder.addRoute("::", 0)
             }
         }
 
@@ -456,8 +515,11 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private fun stopTunnelInternal() {
+        isTunnelActive = false
         packetLoopJob?.cancel()
         packetLoopJob = null
+        runCatching { tunProxy?.close() }
+        tunProxy = null
         runCatching { tunInterface?.close() }
         tunInterface = null
     }
@@ -468,161 +530,157 @@ class LocalFirewallVpnService : VpnService() {
         ruleEngine: RuleEngine,
         appRuleMap: Map<String, AppRuleEntity>,
         policy: TunnelAppPolicy,
-        customRules: List<CustomDomainRuleEntity>,
         networkType: NetworkTransportType
     ) {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(32767)
+        val flowOwnerCache = HashMap<String, com.example.engine.ResolvedSocketOwner>(512)
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val systemDnsServers = resolveSystemDnsServers(cm)
+        if (cachedSystemDnsServers.get().isEmpty()) {
+            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+        }
 
-        while (true) {
-            val length = runCatching { input.read(buffer) }.getOrElse { -1 }
-            if (length < 0) break
-            if (length == 0) continue
-
-            try {
-                val ipHeader = DnsPacketParser.extractIpHeader(buffer, length) ?: continue
-            val owner = socketUidResolver.resolveOwner(
-                srcIp = ipHeader.sourceIp,
-                srcPort = ipHeader.sourcePort,
-                dstIp = ipHeader.destIp,
-                dstPort = ipHeader.destPort,
-                protocol = ipHeader.protocol,
-                appRuleMap = appRuleMap
-            )
-            val ownerPkg = owner.packageName
-            val appLabel = owner.appName
-
-            val settings = liveSettings
-            val isQuarantined = ownerPkg in policy.quarantinedPackages
-            val isNetworkPolicyBlocked = ownerPkg in policy.networkPolicyBlockedPackages
-            val isAppInternetBlocked = ownerPkg in policy.internetBlockedPackages
-            val isAppAdBlockEnabled = ownerPkg !in policy.adBlockDisabledPackages
-            val isBankingDisallowed = ownerPkg in policy.disallowedPackages
-            val paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive()
-            val strictModeEffective = settings.strictTrackerBlocking ||
-                settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
-                settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD
-            val screenLockdown = isScreenOff.get() &&
-                (settings.screenOffLockdownEnabled || settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN)
-            val publicWifiCleartextDrop = !isBankingDisallowed &&
-                !paymentSafeMode &&
-                (settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD ||
-                    networkType == NetworkTransportType.PUBLIC_WIFI) &&
-                ipHeader.protocol == DnsPacketParser.PROTO_TCP &&
-                ipHeader.destPort == 80
-
-            // 0. Public Wi-Fi Guard: drop unencrypted HTTP (port 80) cleartext flows cleanly
-            if (publicWifiCleartextDrop) {
-                DnsPacketParser.buildTcpRstResponse(ipHeader)?.let { rst ->
-                    runCatching { output.write(rst) }
-                }
-                recordAndNotify(
-                    appName = appLabel,
-                    packageName = ownerPkg,
-                    domain = ipHeader.destIpString,
-                    queryType = "HTTP:80",
-                    isBlocked = true,
-                    blockReason = BlockReason.NETWORK_POLICY,
-                    trackerCategory = "Cleartext HTTP Dropped"
-                )
-                continue
+        fun writePacketToTun(packet: ByteArray) {
+            synchronized(tunWriteLock) {
+                runCatching { output.write(packet) }
             }
+        }
 
-            // 1. Check Per-App Quarantine / Network Policy / Firewall + Layer 4 Direct IP / DoT
-            val ipVerdict = ruleEngine.evaluateDestinationIp(
-                destIpBytes = ipHeader.destIp,
-                destIpString = ipHeader.destIpString,
-                destPort = ipHeader.destPort,
-                blockPublicDnsBypass = settings.blockDoHBypassEnabled && !paymentSafeMode
-            )
+        val proxy = TunSessionProxy(
+            protectSocket = { sock -> protect(sock) },
+            protectDatagramSocket = { dsock -> protect(dsock) },
+            writeToTun = ::writePacketToTun,
+            getSettings = { liveSettings },
+            getRuleEngine = { ruleEngine },
+            getCustomRules = { liveCustomRules },
+            isScreenOff = { isScreenOff.get() },
+            onEventLog = ::recordAndNotify
+        )
+        tunProxy = proxy
 
-            if (isAppInternetBlocked || (isAppAdBlockEnabled && ipVerdict != null)) {
-                val reason = when {
-                    isQuarantined -> BlockReason.QUARANTINE
-                    isNetworkPolicyBlocked -> BlockReason.NETWORK_POLICY
-                    isAppInternetBlocked -> BlockReason.APP_FIREWALL
-                    else -> ipVerdict!!.blockReason
-                }
-                if (ipHeader.protocol == DnsPacketParser.PROTO_TCP) {
-                    DnsPacketParser.buildTcpRstResponse(ipHeader)?.let { rst ->
-                        runCatching { output.write(rst) }
+        try {
+            while (true) {
+                val length = runCatching { input.read(buffer) }.getOrElse { -1 }
+                if (length < 0) break
+                if (length == 0) continue
+
+                try {
+                    val ipHeader = DnsPacketParser.extractIpHeader(buffer, length) ?: continue
+                    if (ipHeader.protocol != DnsPacketParser.PROTO_TCP && ipHeader.protocol != DnsPacketParser.PROTO_UDP) {
+                        continue
                     }
-                }
-                recordAndNotify(
-                    appName = appLabel,
-                    packageName = ownerPkg,
-                    domain = ipHeader.destIpString,
-                    queryType = if (ipHeader.destPort == 853) "DoT" else "RAW_IP",
-                    isBlocked = true,
-                    blockReason = reason,
-                    companyName = ipVerdict?.companyName,
-                    trackerCategory = ipVerdict?.trackerCategory
-                )
-                continue
-            }
 
-            // 2. Check IPv4 / IPv6 DNS queries (UDP/TCP port 53)
-            val parsedDns = DnsPacketParser.parseDnsQuery(buffer, length)
-            if (parsedDns != null) {
-                val domainVerdict = ruleEngine.evaluateDomain(
-                    rawDomain = parsedDns.domain,
-                    customRules = customRules,
-                    strictMode = strictModeEffective,
-                    paymentSafeMode = paymentSafeMode,
-                    screenOffLockdown = screenLockdown
-                )
+                    val parsedDns = DnsPacketParser.parseDnsQuery(buffer, length)
 
-                if (isAppAdBlockEnabled && domainVerdict.blocked) {
-                    val sinkholeReply = DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = true)
-                    runCatching { output.write(sinkholeReply) }
-                    recordAndNotify(
-                        appName = appLabel,
-                        packageName = ownerPkg,
-                        domain = domainVerdict.domain,
-                        queryType = parsedDns.qTypeName,
-                        isBlocked = true,
-                        blockReason = domainVerdict.blockReason,
-                        companyName = domainVerdict.companyName,
-                        trackerCategory = domainVerdict.trackerCategory
-                    )
-                    continue
-                }
+                    // Drop multicast, broadcast, loopback, or link-local chatter silently (except virtual DNS)
+                    if (parsedDns == null && isNonRoutableDestination(ipHeader.destIp)) {
+                        continue
+                    }
 
-                // Forward upstream when INTERNET permission is available and inspect CNAMEs
-                if (hasInternetPermission && !parsedDns.isTcp) {
-                    val upstreamReply = DnsPacketParser.forwardDnsQueryWithFallback(
-                        dnsQueryPayload = parsedDns.rawDnsPayload,
-                        systemDnsServers = systemDnsServers,
-                        protectSocket = { sock -> protect(sock) }
-                    )
-                    if (upstreamReply != null) {
-                        val cnames = DnsPacketParser.parseDnsResponseCnames(upstreamReply)
-                        val cnameVerdict = ruleEngine.evaluateCnameTargets(
-                            queryDomain = parsedDns.domain,
-                            cnameTargets = cnames,
-                            customRules = customRules,
-                            strictMode = strictModeEffective,
-                            paymentSafeMode = paymentSafeMode
-                        )
-                        if (isAppAdBlockEnabled && cnameVerdict.blocked) {
-                            val sinkholeReply = DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = true)
-                            runCatching { output.write(sinkholeReply) }
+                    val flowKey = "${ipHeader.protocol}|${ipHeader.sourcePort}|${ipHeader.destIpString}:${ipHeader.destPort}"
+                    val owner = flowOwnerCache[flowKey] ?: socketUidResolver.resolveOwner(
+                        srcIp = ipHeader.sourceIp,
+                        srcPort = ipHeader.sourcePort,
+                        dstIp = ipHeader.destIp,
+                        dstPort = ipHeader.destPort,
+                        protocol = ipHeader.protocol,
+                        appRuleMap = appRuleMap
+                    ).also { resolved ->
+                        if (resolved.uid > 0) {
+                            if (flowOwnerCache.size >= 1024) flowOwnerCache.clear()
+                            flowOwnerCache[flowKey] = resolved
+                        }
+                    }
+                    val ownerPkg = owner.packageName
+                    val appLabel = owner.appName
+
+                    val settings = liveSettings
+                    val customRules = liveCustomRules
+                    val isQuarantined = ownerPkg in policy.quarantinedPackages
+                    val isNetworkPolicyBlocked = ownerPkg in policy.networkPolicyBlockedPackages
+                    val isAppInternetBlocked = ownerPkg in policy.internetBlockedPackages
+                    val isAppAdBlockEnabled = ownerPkg !in policy.adBlockDisabledPackages
+                    val isBankingDisallowed = ownerPkg in policy.disallowedPackages
+                    val paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive()
+                    val strictModeEffective = settings.strictTrackerBlocking ||
+                        settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
+                        settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD
+                    val screenLockdown = isScreenOff.get() &&
+                        (settings.screenOffLockdownEnabled || settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN)
+                    val publicWifiCleartextDrop = !isBankingDisallowed &&
+                        !paymentSafeMode &&
+                        (settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD ||
+                            networkType == NetworkTransportType.PUBLIC_WIFI) &&
+                        ipHeader.protocol == DnsPacketParser.PROTO_TCP &&
+                        ipHeader.destPort == 80
+
+                    // 1. Check IPv4 / IPv6 DNS queries FIRST (UDP/TCP port 53)
+                    if (parsedDns != null) {
+                        if (isAppInternetBlocked) {
+                            val reason = when {
+                                isQuarantined -> BlockReason.QUARANTINE
+                                isNetworkPolicyBlocked -> BlockReason.NETWORK_POLICY
+                                else -> BlockReason.APP_FIREWALL
+                            }
+                            if (parsedDns.isTcp) {
+                                DnsPacketParser.buildTcpRstResponse(ipHeader)?.let(::writePacketToTun)
+                            } else {
+                                writePacketToTun(DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = false))
+                            }
                             recordAndNotify(
                                 appName = appLabel,
                                 packageName = ownerPkg,
-                                domain = cnameVerdict.domain,
+                                domain = parsedDns.domain,
                                 queryType = parsedDns.qTypeName,
                                 isBlocked = true,
-                                blockReason = BlockReason.CNAME_CLOAK,
-                                companyName = cnameVerdict.companyName,
-                                trackerCategory = cnameVerdict.trackerCategory
+                                blockReason = reason
                             )
-                        } else {
-                            val replyPacket = DnsPacketParser.wrapDnsPayloadInUdpIp(parsedDns, upstreamReply)
-                            runCatching { output.write(replyPacket) }
+                            continue
+                        }
+
+                        val domainVerdict = ruleEngine.evaluateDomain(
+                            rawDomain = parsedDns.domain,
+                            customRules = customRules,
+                            strictMode = strictModeEffective,
+                            paymentSafeMode = paymentSafeMode,
+                            screenOffLockdown = screenLockdown
+                        )
+
+                        if (isAppAdBlockEnabled && domainVerdict.blocked) {
+                            if (parsedDns.isTcp) {
+                                DnsPacketParser.buildTcpRstResponse(ipHeader)?.let(::writePacketToTun)
+                            } else {
+                                writePacketToTun(DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = true))
+                            }
+                            recordAndNotify(
+                                appName = appLabel,
+                                packageName = ownerPkg,
+                                domain = domainVerdict.domain,
+                                queryType = parsedDns.qTypeName,
+                                isBlocked = true,
+                                blockReason = domainVerdict.blockReason,
+                                companyName = domainVerdict.companyName,
+                                trackerCategory = domainVerdict.trackerCategory
+                            )
+                            continue
+                        }
+
+                        // For TCP/53 fallback queries, reset quickly so Android/Chromium uses UDP/53 immediately.
+                        if (parsedDns.isTcp) {
+                            DnsPacketParser.buildTcpRstResponse(ipHeader)?.let(::writePacketToTun)
+                            continue
+                        }
+
+                        // Fast in-memory DNS cache check (<0.1ms)
+                        val cacheKey = "${domainVerdict.domain}|${parsedDns.qType}"
+                        val cachedEntry = dnsCache[cacheKey]
+                        if (cachedEntry != null && System.currentTimeMillis() < cachedEntry.expiresAtMs) {
+                            val patchedPayload = DnsPacketParser.rewriteDnsTransactionId(
+                                dnsResponse = cachedEntry.payload,
+                                transactionId = parsedDns.transactionId
+                            )
+                            writePacketToTun(DnsPacketParser.wrapDnsPayloadInUdpIp(parsedDns, patchedPayload))
                             recordAndNotify(
                                 appName = appLabel,
                                 packageName = ownerPkg,
@@ -633,34 +691,240 @@ class LocalFirewallVpnService : VpnService() {
                                 companyName = domainVerdict.companyName,
                                 trackerCategory = domainVerdict.trackerCategory
                             )
+                            continue
+                        }
+
+                        if (!hasInternetPermission) {
+                            writePacketToTun(DnsPacketParser.buildServFailDnsResponse(parsedDns))
+                            recordAndNotify(
+                                appName = appLabel,
+                                packageName = ownerPkg,
+                                domain = domainVerdict.domain,
+                                queryType = parsedDns.qTypeName,
+                                isBlocked = false,
+                                blockReason = domainVerdict.blockReason,
+                                companyName = domainVerdict.companyName,
+                                trackerCategory = domainVerdict.trackerCategory
+                            )
+                            continue
+                        }
+
+                        // Concurrent non-blocking upstream DNS forwarding
+                        if (dnsInFlightSemaphore.tryAcquire()) {
+                            val systemDnsSnapshot = cachedSystemDnsServers.get().ifEmpty {
+                                resolveNonVpnSystemDnsServers(cm).also { cachedSystemDnsServers.set(it) }
+                            }
+                            val currentCustomRules = customRules
+                            serviceScope.launch {
+                                try {
+                                    val upstreamReply = DnsPacketParser.forwardDnsQueryWithFallback(
+                                        dnsQueryPayload = parsedDns.rawDnsPayload,
+                                        systemDnsServers = systemDnsSnapshot,
+                                        protectSocket = { sock -> protect(sock) }
+                                    )
+                                    if (upstreamReply != null) {
+                                        val cnames = DnsPacketParser.parseDnsResponseCnames(upstreamReply)
+                                        val cnameVerdict = ruleEngine.evaluateCnameTargets(
+                                            queryDomain = parsedDns.domain,
+                                            cnameTargets = cnames,
+                                            customRules = currentCustomRules,
+                                            strictMode = strictModeEffective,
+                                            paymentSafeMode = paymentSafeMode
+                                        )
+                                        if (isAppAdBlockEnabled && cnameVerdict.blocked) {
+                                            writePacketToTun(
+                                                DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = true)
+                                            )
+                                            recordAndNotify(
+                                                appName = appLabel,
+                                                packageName = ownerPkg,
+                                                domain = cnameVerdict.domain,
+                                                queryType = parsedDns.qTypeName,
+                                                isBlocked = true,
+                                                blockReason = BlockReason.CNAME_CLOAK,
+                                                companyName = cnameVerdict.companyName,
+                                                trackerCategory = cnameVerdict.trackerCategory
+                                            )
+                                        } else {
+                                            val rcode = upstreamReply[3].toInt() and 0x0F
+                                            if (rcode == 0) {
+                                                if (dnsCache.size >= 512) {
+                                                    dnsCache.clear()
+                                                }
+                                                dnsCache[cacheKey] = CachedDnsEntry(
+                                                    payload = upstreamReply,
+                                                    expiresAtMs = System.currentTimeMillis() + 60_000L
+                                                )
+                                            }
+                                            writePacketToTun(
+                                                DnsPacketParser.wrapDnsPayloadInUdpIp(parsedDns, upstreamReply)
+                                            )
+                                            recordAndNotify(
+                                                appName = appLabel,
+                                                packageName = ownerPkg,
+                                                domain = domainVerdict.domain,
+                                                queryType = parsedDns.qTypeName,
+                                                isBlocked = false,
+                                                blockReason = domainVerdict.blockReason,
+                                                companyName = domainVerdict.companyName,
+                                                trackerCategory = domainVerdict.trackerCategory
+                                            )
+                                        }
+                                    } else {
+                                        writePacketToTun(DnsPacketParser.buildServFailDnsResponse(parsedDns))
+                                    }
+                                } finally {
+                                    dnsInFlightSemaphore.release()
+                                }
+                            }
+                        } else {
+                            writePacketToTun(DnsPacketParser.buildServFailDnsResponse(parsedDns))
                         }
                         continue
                     }
-                }
 
-                // Offline sinkhole fallback when no INTERNET permission is declared
-                val localReply = DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = true)
-                runCatching { output.write(localReply) }
-                recordAndNotify(
-                    appName = appLabel,
-                    packageName = ownerPkg,
-                    domain = domainVerdict.domain,
-                    queryType = parsedDns.qTypeName,
-                    isBlocked = domainVerdict.blocked,
-                    blockReason = domainVerdict.blockReason,
-                    companyName = domainVerdict.companyName,
-                    trackerCategory = domainVerdict.trackerCategory
-                )
+                    // TCP/53 SYN or control segment without DNS payload -> reset quickly so caller uses UDP/53
+                    if (ipHeader.protocol == DnsPacketParser.PROTO_TCP && ipHeader.destPort == 53) {
+                        DnsPacketParser.buildTcpRstResponse(ipHeader)?.let(::writePacketToTun)
+                        continue
+                    }
+
+                    // 2. Non-DNS Firewall, Public Wi-Fi Guard HTTP:80, DoT:853, DoH IP, Layer 4 CIDR IP Enforcement
+                    if (publicWifiCleartextDrop) {
+                        DnsPacketParser.buildTcpRstResponse(ipHeader)?.let(::writePacketToTun)
+                        logBlockedFlowWithCooldown(
+                            appName = appLabel,
+                            packageName = ownerPkg,
+                            domain = ipHeader.destIpString,
+                            queryType = "HTTP:80",
+                            blockReason = BlockReason.NETWORK_POLICY,
+                            companyName = null,
+                            trackerCategory = "Cleartext HTTP Dropped",
+                            destPort = ipHeader.destPort
+                        )
+                        continue
+                    }
+
+                    val ipVerdict = ruleEngine.evaluateDestinationIp(
+                        destIpBytes = ipHeader.destIp,
+                        destIpString = ipHeader.destIpString,
+                        destPort = ipHeader.destPort,
+                        blockPublicDnsBypass = settings.blockDoHBypassEnabled && !paymentSafeMode
+                    )
+
+                    if (isAppInternetBlocked || (isAppAdBlockEnabled && ipVerdict != null) || !hasInternetPermission) {
+                        val reason = when {
+                            isQuarantined -> BlockReason.QUARANTINE
+                            isNetworkPolicyBlocked -> BlockReason.NETWORK_POLICY
+                            isAppInternetBlocked -> BlockReason.APP_FIREWALL
+                            ipVerdict != null -> ipVerdict.blockReason
+                            else -> BlockReason.APP_FIREWALL
+                        }
+                        if (ipHeader.protocol == DnsPacketParser.PROTO_TCP) {
+                            DnsPacketParser.buildTcpRstResponse(ipHeader)?.let(::writePacketToTun)
+                        } else if (ipHeader.protocol == DnsPacketParser.PROTO_UDP) {
+                            DnsPacketParser.buildIcmpPortUnreachable(buffer, length, ipHeader)?.let(::writePacketToTun)
+                        }
+                        logBlockedFlowWithCooldown(
+                            appName = appLabel,
+                            packageName = ownerPkg,
+                            domain = ipHeader.destIpString,
+                            queryType = when {
+                                ipHeader.destPort == 853 -> "DoT"
+                                ipHeader.protocol == DnsPacketParser.PROTO_UDP -> "UDP:${ipHeader.destPort}"
+                                else -> "TCP:${ipHeader.destPort}"
+                            },
+                            blockReason = reason,
+                            companyName = ipVerdict?.companyName,
+                            trackerCategory = ipVerdict?.trackerCategory,
+                            destPort = ipHeader.destPort
+                        )
+                        continue
+                    }
+
+                    // 3. Allowed non-DNS TCP & UDP -> forward accurately through non-blocking NIO proxy
+                    when (ipHeader.protocol) {
+                        DnsPacketParser.PROTO_TCP -> proxy.handleTcpPacket(
+                            header = ipHeader,
+                            rawPacket = buffer,
+                            length = length,
+                            ownerPkg = ownerPkg,
+                            appLabel = appLabel,
+                            isAppAdBlockEnabled = isAppAdBlockEnabled
+                        )
+                        DnsPacketParser.PROTO_UDP -> proxy.handleUdpPacket(
+                            header = ipHeader,
+                            rawPacket = buffer,
+                            length = length
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Ignore malformed packets or transient socket/DB glitches without dropping the VPN loop.
+                }
             }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // Ignore malformed packets or transient socket/DB glitches without dropping the VPN loop.
-            }
+        } finally {
+            if (tunProxy === proxy) tunProxy = null
+            runCatching { proxy.close() }
         }
     }
 
-    private suspend fun recordAndNotify(
+    private fun isNonRoutableDestination(destIp: ByteArray): Boolean {
+        if (destIp.size == 4) {
+            val b0 = destIp[0].toInt() and 0xFF
+            val b1 = destIp[1].toInt() and 0xFF
+            val b2 = destIp[2].toInt() and 0xFF
+            val b3 = destIp[3].toInt() and 0xFF
+            if (b0 == 0 || b0 == 127) return true
+            if ((b0 and 0xF0) == 224) return true // 224.0.0.0/4 multicast
+            if (b0 == 255 && b1 == 255 && b2 == 255 && b3 == 255) return true // broadcast
+            if (b0 == 169 && b1 == 254) return true // link-local
+            return false
+        }
+        if (destIp.size == 16) {
+            val b0 = destIp[0].toInt() and 0xFF
+            val b1 = destIp[1].toInt() and 0xFF
+            if (b0 == 0xFF) return true // ff00::/8 multicast
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10 link-local
+            val isUnspecifiedOrLoopback = destIp.take(15).all { it.toInt() == 0 } &&
+                (destIp[15].toInt() == 0 || destIp[15].toInt() == 1)
+            return isUnspecifiedOrLoopback
+        }
+        return true
+    }
+
+    private fun logBlockedFlowWithCooldown(
+        appName: String,
+        packageName: String,
+        domain: String,
+        queryType: String,
+        blockReason: BlockReason,
+        companyName: String?,
+        trackerCategory: String?,
+        destPort: Int
+    ) {
+        val now = System.currentTimeMillis()
+        val key = "$packageName|$domain:$destPort|${blockReason.name}"
+        val prev = blockedFlowLogCooldown[key]
+        if (prev != null && now - prev < 4_000L) return
+        if (blockedFlowLogCooldown.size >= 512) {
+            blockedFlowLogCooldown.clear()
+        }
+        blockedFlowLogCooldown[key] = now
+        recordAndNotify(
+            appName = appName,
+            packageName = packageName,
+            domain = domain,
+            queryType = queryType,
+            isBlocked = true,
+            blockReason = blockReason,
+            companyName = companyName,
+            trackerCategory = trackerCategory
+        )
+    }
+
+    private fun recordAndNotify(
         appName: String,
         packageName: String,
         domain: String,
@@ -674,15 +938,17 @@ class LocalFirewallVpnService : VpnService() {
             liveBlockedCounter.incrementAndGet()
             refreshNotification(force = false)
         }
-        repository.logTrafficEvent(
-            appName = appName,
-            packageName = packageName,
-            domain = domain,
-            queryType = queryType,
-            isBlocked = isBlocked,
-            blockReason = blockReason,
-            companyName = companyName,
-            trackerCategory = trackerCategory
+        logChannel.trySend(
+            PendingTrafficLog(
+                appName = appName,
+                packageName = packageName,
+                domain = domain,
+                queryType = queryType,
+                isBlocked = isBlocked,
+                blockReason = blockReason,
+                companyName = companyName,
+                trackerCategory = trackerCategory
+            )
         )
     }
 
@@ -692,25 +958,41 @@ class LocalFirewallVpnService : VpnService() {
         if (!force && now - prev < 1500L) return
         if (!lastNotificationUpdateMs.compareAndSet(prev, now)) return
 
-        serviceScope.launch {
-            val settings = repository.preferences.getSnapshot()
-            val manager = getSystemService(NotificationManager::class.java) ?: return@launch
-            val notification = buildNotification(
-                settings = settings,
-                blockedCount = liveBlockedCounter.get(),
-                screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get(),
-                networkType = currentNetworkTransport.get()
-            )
-            runCatching { manager.notify(NOTIFICATION_ID, notification) }
-        }
+        val settings = liveSettings
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val notification = buildNotification(
+            settings = settings,
+            blockedCount = liveBlockedCounter.get(),
+            screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get(),
+            networkType = currentNetworkTransport.get()
+        )
+        runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
-    private fun resolveSystemDnsServers(cm: ConnectivityManager?): List<String> {
+    private fun resolveNonVpnSystemDnsServers(cm: ConnectivityManager?): List<String> {
         if (cm == null) return emptyList()
+        val reservedVirtualIps = setOf(
+            TUN_IPV4, VIRTUAL_DNS_V4, TUN_IPV6, VIRTUAL_DNS_V6, "127.0.0.1", "::1", "0.0.0.0", "::"
+        )
         return runCatching {
-            val active = cm.activeNetwork ?: return emptyList()
-            val props = cm.getLinkProperties(active) ?: return emptyList()
-            props.dnsServers.mapNotNull { it.hostAddress }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.mapNotNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+                val props = cm.getLinkProperties(net) ?: return@mapNotNull null
+                val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                val score = (if (isValidated) 10 else 0) + (if (isWifi) 2 else 0)
+                score to props.dnsServers.mapNotNull { addr ->
+                    addr.hostAddress
+                        ?.substringBefore('%')
+                        ?.takeIf { it.isNotBlank() && it !in reservedVirtualIps }
+                }
+            }
+                .sortedByDescending { it.first }
+                .flatMap { it.second }
+                .distinct()
         }.getOrDefault(emptyList())
     }
 

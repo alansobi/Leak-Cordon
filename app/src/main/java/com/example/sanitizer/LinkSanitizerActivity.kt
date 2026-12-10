@@ -76,7 +76,12 @@ class LinkSanitizerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val extraText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val extraSubject = intent?.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+        val clipText = intent?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+        val sharedText = listOf(extraText, extraSubject, clipText)
+            .firstOrNull { LinkSanitizerEngine.extractFirstUrl(it) != null }
+            ?: extraText.ifBlank { extraSubject.ifBlank { clipText } }
         val repository = LeakCordonRepository(applicationContext)
 
         fun copyCleanUrl(cleanUrl: String, showToast: Boolean = true) {
@@ -344,7 +349,7 @@ private fun SanitizerShareSheetScreen(
                             onClick = { onCopy(result.cleanUrl) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CordonEmerald,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                contentColor = com.example.ui.theme.CordonObsidian
                             ),
                             modifier = Modifier
                                 .weight(1f)

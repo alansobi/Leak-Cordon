@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.prefs.FirewallPreferences
 import com.example.vpn.LocalFirewallVpnService
@@ -74,7 +75,7 @@ class PaymentTileService : TileService() {
         val reloadIntent = Intent(applicationContext, LocalFirewallVpnService::class.java).apply {
             action = LocalFirewallVpnService.ACTION_RELOAD
         }
-        startService(reloadIntent)
+        runCatching { ContextCompat.startForegroundService(applicationContext, reloadIntent) }
     }
 
     private fun applyTileState(safeModeActive: Boolean, expiresAtMs: Long) {

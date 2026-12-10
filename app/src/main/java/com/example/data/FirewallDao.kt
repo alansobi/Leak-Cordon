@@ -85,6 +85,9 @@ interface FirewallDao {
     @Query("UPDATE app_rules SET blockedCount = blockedCount + 1, lastUpdatedAt = :timestamp WHERE packageName = :packageName")
     suspend fun incrementAppBlockedCount(packageName: String, timestamp: Long = System.currentTimeMillis())
 
+    @Query("DELETE FROM app_rules WHERE packageName = :packageName")
+    suspend fun deleteAppRule(packageName: String)
+
     // === Traffic Logs (Rolling 2,500-entry window) ===
     @Query("SELECT * FROM traffic_logs ORDER BY timestamp DESC, id DESC LIMIT 250")
     fun observeRecentTrafficLogs(): Flow<List<TrafficLogEntity>>

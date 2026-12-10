@@ -838,7 +838,7 @@ private fun ZeroCloudAssuranceStrip() {
                 modifier = Modifier.size(18.dp)
             )
             Text(
-                text = "NO INTERNET PERMISSION · 100% LOCAL · ZERO TELEMETRY",
+                text = "ZERO CLOUD SERVERS · 100% LOCAL · ZERO TELEMETRY",
                 fontFamily = JetBrainsMonoFamily,
                 style = MaterialTheme.typography.labelSmall,
                 color = CordonEmerald

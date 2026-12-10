@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.FirewallApplication
 import com.example.MainActivity
 import com.example.R
@@ -35,19 +36,33 @@ class PackageAddedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        if (action != Intent.ACTION_PACKAGE_ADDED) return
         if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
 
         val appContext = context.applicationContext
         val packageName = intent.data?.schemeSpecificPart?.takeIf { it.isNotBlank() } ?: return
         if (packageName == appContext.packageName) return
 
-        val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try {
-                handleNewPackageInstalled(appContext, packageName)
-            } finally {
-                pendingResult.finish()
+        when (action) {
+            Intent.ACTION_PACKAGE_ADDED -> {
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        handleNewPackageInstalled(appContext, packageName)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+            Intent.ACTION_PACKAGE_REMOVED -> {
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        AppDatabase.getInstance(appContext).firewallDao().deleteAppRule(packageName)
+                        reloadVpnIfRunning(appContext)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
             }
         }
     }
@@ -116,7 +131,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
             val reloadIntent = Intent(context, LocalFirewallVpnService::class.java).apply {
                 action = LocalFirewallVpnService.ACTION_RELOAD
             }
-            runCatching { context.startService(reloadIntent) }
+            runCatching { ContextCompat.startForegroundService(context, reloadIntent) }
         }
     }
 

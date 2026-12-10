@@ -14,6 +14,7 @@ import com.example.engine.IpPacketHeader
 import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
 import com.example.engine.RuleEngine
+import com.example.engine.TlsSniInspector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -64,6 +65,88 @@ class LeakCordonEnginesTest {
         val rst = DnsPacketParser.buildTcpRstResponse(tcpSynHeader)
         assertNotNull(rst)
         assertEquals(0x14, rst!![33].toInt() and 0xFF) // RST + ACK
+
+        val servFail = DnsPacketParser.buildServFailDnsResponse(parsedV4)
+        assertEquals(2, servFail[28 + 3].toInt() and 0x0F) // RCODE = 2 (SERVFAIL)
+        val servFailAns = ((servFail[28 + 6].toInt() and 0xFF) shl 8) or (servFail[28 + 7].toInt() and 0xFF)
+        assertEquals(0, servFailAns)
+
+        val cachedDnsPayload = sinkholeV4.copyOfRange(28, sinkholeV4.size)
+        val patchedPayload = DnsPacketParser.rewriteDnsTransactionId(cachedDnsPayload, 0xABCD)
+        assertEquals(0xAB, patchedPayload[0].toInt() and 0xFF)
+        assertEquals(0xCD, patchedPayload[1].toInt() and 0xFF)
+    }
+
+    @Test
+    fun `tcp builder sets mss option, parser honors tcp options offset, and icmp port unreachable builds cleanly`() {
+        val synAck = DnsPacketParser.buildTcpPacket(
+            ipVersion = 4,
+            srcIp = byteArrayOf(142.toByte(), 250.toByte(), 183.toByte(), 46),
+            dstIp = byteArrayOf(10, 111, 222.toByte(), 1),
+            srcPort = 443,
+            dstPort = 51000,
+            seqNum = 100L,
+            ackNum = 200L,
+            flags = 0x12,
+            mssOption = 1340
+        )
+        val parsedSynAck = DnsPacketParser.extractIpHeader(synAck, synAck.size)
+        assertNotNull(parsedSynAck)
+        assertEquals(24, parsedSynAck!!.tcpHeaderLength)
+        assertEquals(0, parsedSynAck.tcpPayloadLength)
+        assertEquals(0x02, synAck[40].toInt() and 0xFF) // MSS kind
+        assertEquals(0x05, synAck[42].toInt() and 0xFF) // 1340 high byte
+        assertEquals(0x3C, synAck[43].toInt() and 0xFF) // 1340 low byte
+
+        // Packet with 12-byte TCP timestamp options (32-byte TCP header) + "HELLO" payload
+        val payloadBytes = "HELLO".toByteArray(StandardCharsets.US_ASCII)
+        val totalLen = 20 + 32 + payloadBytes.size
+        val pktWithOptions = ByteArray(totalLen)
+        pktWithOptions[0] = 0x45
+        pktWithOptions[2] = ((totalLen ushr 8) and 0xFF).toByte()
+        pktWithOptions[3] = (totalLen and 0xFF).toByte()
+        pktWithOptions[9] = DnsPacketParser.PROTO_TCP.toByte()
+        pktWithOptions[32] = 0x80.toByte() // 8 * 4 = 32 bytes TCP header
+        pktWithOptions[33] = 0x18 // PSH + ACK
+        System.arraycopy(payloadBytes, 0, pktWithOptions, 52, payloadBytes.size)
+        val parsedWithOpts = DnsPacketParser.extractIpHeader(pktWithOptions, pktWithOptions.size)!!
+        assertEquals(32, parsedWithOpts.tcpHeaderLength)
+        assertEquals(5, parsedWithOpts.tcpPayloadLength)
+        assertEquals("HELLO", String(DnsPacketParser.extractTransportPayload(pktWithOptions, pktWithOptions.size, parsedWithOpts), StandardCharsets.US_ASCII))
+
+        // ICMPv4 Port Unreachable
+        val udpQueryV4 = DnsPacketParser.buildTestIpv4UdpDnsQuery("blocked.example", qType = 1)
+        val udpHeaderV4 = DnsPacketParser.extractIpHeader(udpQueryV4, udpQueryV4.size)!!
+        val icmpV4 = DnsPacketParser.buildIcmpPortUnreachable(udpQueryV4, udpQueryV4.size, udpHeaderV4)
+        assertNotNull(icmpV4)
+        assertEquals(1, icmpV4!![9].toInt() and 0xFF) // ICMP
+        assertEquals(3, icmpV4[20].toInt() and 0xFF) // Dest Unreachable
+        assertEquals(3, icmpV4[21].toInt() and 0xFF) // Port Unreachable
+
+        // ICMPv6 Port Unreachable
+        val udpQueryV6 = DnsPacketParser.buildTestIpv6UdpDnsQuery("blocked.example", qType = 28)
+        val udpHeaderV6 = DnsPacketParser.extractIpHeader(udpQueryV6, udpQueryV6.size)!!
+        val icmpV6 = DnsPacketParser.buildIcmpPortUnreachable(udpQueryV6, udpQueryV6.size, udpHeaderV6)
+        assertNotNull(icmpV6)
+        assertEquals(58, icmpV6!![6].toInt() and 0xFF) // ICMPv6
+        assertEquals(1, icmpV6[40].toInt() and 0xFF) // Dest Unreachable
+        assertEquals(4, icmpV6[41].toInt() and 0xFF) // Port Unreachable
+    }
+
+    @Test
+    fun `tls sni inspector extracts hostnames from tls client hello and http host headers`() {
+        val tlsPayload = buildMinimalTlsClientHello("ads.doubleclick.net")
+        val tlsResult = TlsSniInspector.extractHostname(tlsPayload)
+        assertNotNull(tlsResult)
+        assertEquals("ads.doubleclick.net", tlsResult!!.hostname)
+        assertEquals("TLS_SNI", tlsResult.protocolLabel)
+
+        val httpPayload = "GET /v1/track HTTP/1.1\r\nHost: Pixel.InMobi.com:8080\r\nUser-Agent: Test\r\n\r\n"
+            .toByteArray(StandardCharsets.US_ASCII)
+        val httpResult = TlsSniInspector.extractHostname(httpPayload)
+        assertNotNull(httpResult)
+        assertEquals("pixel.inmobi.com", httpResult!!.hostname)
+        assertEquals("HTTP_HOST", httpResult.protocolLabel)
     }
 
     @Test
@@ -100,6 +183,23 @@ class LeakCordonEnginesTest {
         )
         assertTrue(layer3.blocked)
         assertEquals(BlockReason.CNAME_CLOAK, layer3.blockReason)
+
+        // Layer 3 respects custom ALLOW rule override
+        val layer3Overridden = engine.evaluateCnameTargets(
+            queryDomain = "metrics.innocentsite.com",
+            cnameTargets = listOf("collector.eulerian.net"),
+            customRules = listOf(CustomDomainRuleEntity(domain = "metrics.innocentsite.com", ruleType = "ALLOW"))
+        )
+        assertFalse(layer3Overridden.blocked)
+
+        // Layer 3 catches CNAME cloaked OEM telemetry
+        engine.oemTelemetryEnabled = true
+        val oemCname = engine.evaluateCnameTargets(
+            queryDomain = "innocent.vendor.com",
+            cnameTargets = listOf("tracking.miui.com")
+        )
+        assertTrue(oemCname.blocked)
+        assertEquals(BlockReason.CNAME_CLOAK, oemCname.blockReason)
 
         // Layer 4 direct IP + port 853 DoT block
         val layer4Ip = engine.evaluateDestinationIp(
@@ -303,13 +403,69 @@ class LeakCordonEnginesTest {
     }
 
     @Test
-    fun `link sanitizer strips tracking params while preserving functional query params`() {
-        val dirty = "Check this out https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=track123&utm_source=share&fbclid=abc999"
+    fun `link sanitizer strips tracking params, unwraps redirects, and handles punctuation`() {
+        val dirty = "Check this out https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=track123&utm_source=share&fbclid=abc999)."
         val result = LinkSanitizerEngine.sanitizeTextOrUrl(dirty)
 
         assertNotNull(result)
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", result!!.cleanUrl)
         assertTrue(result.strippedParams.containsAll(listOf("si", "utm_source", "fbclid")))
+
+        val redirectUrl = "https://www.google.com/url?q=https://example.com/item?id=99%26utm_medium=social&sa=U&ved=2ah"
+        val unwrapped = LinkSanitizerEngine.sanitizeTextOrUrl(redirectUrl)
+        assertNotNull(unwrapped)
+        assertEquals("https://example.com/item?id=99", unwrapped!!.cleanUrl)
+
+        val unicodeUrl = "https://shop.example/search?keywords=phone&utm_source=ig&q=café"
+        val sanitizedUnicode = LinkSanitizerEngine.sanitizeTextOrUrl(unicodeUrl)
+        assertNotNull(sanitizedUnicode)
+        assertTrue(sanitizedUnicode!!.cleanUrl.contains("keywords=phone"))
+        assertFalse(sanitizedUnicode.cleanUrl.contains("utm_source"))
+    }
+
+    private fun buildMinimalTlsClientHello(sniHost: String): ByteArray {
+        val hostBytes = sniHost.toByteArray(StandardCharsets.US_ASCII)
+        val serverNameEntryLen = 3 + hostBytes.size
+        val sniExtData = ByteArrayOutputStream()
+        sniExtData.write((serverNameEntryLen ushr 8) and 0xFF)
+        sniExtData.write(serverNameEntryLen and 0xFF)
+        sniExtData.write(0x00) // host_name
+        sniExtData.write((hostBytes.size ushr 8) and 0xFF)
+        sniExtData.write(hostBytes.size and 0xFF)
+        sniExtData.write(hostBytes)
+        val sniPayload = sniExtData.toByteArray()
+
+        val extensions = ByteArrayOutputStream()
+        extensions.write(0x00); extensions.write(0x00) // SNI extension type
+        extensions.write((sniPayload.size ushr 8) and 0xFF)
+        extensions.write(sniPayload.size and 0xFF)
+        extensions.write(sniPayload)
+        val extBytes = extensions.toByteArray()
+
+        val body = ByteArrayOutputStream()
+        body.write(0x03); body.write(0x03) // TLS 1.2 legacy version
+        repeat(32) { body.write(it) } // Random
+        body.write(0x00) // Session ID len = 0
+        body.write(0x00); body.write(0x02); body.write(0x13); body.write(0x01) // Cipher suite
+        body.write(0x01); body.write(0x00) // Compression methods
+        body.write((extBytes.size ushr 8) and 0xFF)
+        body.write(extBytes.size and 0xFF)
+        body.write(extBytes)
+        val bodyBytes = body.toByteArray()
+
+        val hsLen = bodyBytes.size
+        val out = ByteArrayOutputStream()
+        val recLen = 4 + hsLen
+        out.write(0x16) // Handshake
+        out.write(0x03); out.write(0x01) // TLS 1.0 record version
+        out.write((recLen ushr 8) and 0xFF)
+        out.write(recLen and 0xFF)
+        out.write(0x01) // ClientHello
+        out.write((hsLen ushr 16) and 0xFF)
+        out.write((hsLen ushr 8) and 0xFF)
+        out.write(hsLen and 0xFF)
+        out.write(bodyBytes)
+        return out.toByteArray()
     }
 
     private fun buildMockCnameResponse(qname: String, cnameTarget: String): ByteArray {

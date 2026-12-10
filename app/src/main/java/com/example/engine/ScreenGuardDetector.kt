@@ -32,14 +32,16 @@ class ScreenGuardDetector(private val context: Context) {
         fun isSuspiciousVirtualDisplay(display: Display): Boolean {
             if (display.displayId == Display.DEFAULT_DISPLAY) return false
             val isPresentation = (display.flags and Display.FLAG_PRESENTATION) != 0
+            val isPrivate = (display.flags and Display.FLAG_PRIVATE) != 0
             val isSecure = (display.flags and Display.FLAG_SECURE) != 0
             val nameLower = (display.name ?: "").lowercase()
-            val matchesVirtualToken = listOf(
-                "virtual", "cast", "mirror", "screen", "scrcpy", "anydesk",
-                "teamviewer", "rustdesk", "zoom", "meet", "discord", "overlay"
+            val matchesCastingOrRemoteToken = listOf(
+                "mediaprojection", "virtual", "cast", "screencast", "mirror",
+                "miracast", "wfd", "scrcpy", "anydesk", "teamviewer", "rustdesk",
+                "zoom", "meet", "discord", "displaylink"
             ).any { nameLower.contains(it) }
-            // Non-default, non-secure virtual/presentation display indicates potential screen capture/casting
-            return !isSecure && (isPresentation || matchesVirtualToken || display.displayId > 0)
+            // Do not flag non-casting built-in secondary/cover displays solely by displayId > 0.
+            return !isSecure && (matchesCastingOrRemoteToken || (isPresentation && !isPrivate))
         }
     }
 

@@ -13,7 +13,9 @@ import com.example.data.TrafficLogEntity
 import com.example.data.TrafficLogExporter
 import com.example.data.prefs.FirewallPreferences
 import com.example.data.prefs.FirewallSettings
+import com.example.data.prefs.ProtectionMode
 import com.example.engine.BankingBypassManager
+import com.example.engine.CidrRange
 import com.example.engine.DnsPacketParser
 import com.example.engine.DomainVerdict
 import com.example.engine.LinkSanitizerEngine
@@ -23,6 +25,7 @@ import com.example.engine.SanitizeResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import java.net.InetAddress
 
 class LeakCordonRepository(
     private val context: Context,
@@ -86,6 +89,10 @@ class LeakCordonRepository(
             dao.updateQuarantined(packageName, quarantined)
         }
 
+    suspend fun removeAppRule(packageName: String) = withContext(Dispatchers.IO) {
+        dao.deleteAppRule(packageName)
+    }
+
     suspend fun getAllAppRulesOnce(): List<AppRuleEntity> = withContext(Dispatchers.IO) {
         dao.getAllAppRulesOnce()
     }
@@ -96,7 +103,18 @@ class LeakCordonRepository(
 
     suspend fun addCustomDomainRule(domain: String, ruleType: String, category: String = "Custom") =
         withContext(Dispatchers.IO) {
-            val clean = domain.trim().trimEnd('.').lowercase()
+            val trimmed = domain.trim()
+            val clean = if (trimmed.startsWith("regex:", ignoreCase = true) || trimmed.contains('*')) {
+                trimmed.trimEnd('.').lowercase()
+            } else {
+                trimmed
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .substringBefore('/')
+                    .substringBefore(':')
+                    .trimEnd('.')
+                    .lowercase()
+            }
             if (clean.isNotEmpty()) {
                 dao.upsertCustomDomainRule(
                     CustomDomainRuleEntity(
@@ -111,6 +129,9 @@ class LeakCordonRepository(
     suspend fun removeCustomDomainRule(domain: String) = withContext(Dispatchers.IO) {
         dao.deleteCustomDomainRule(domain)
     }
+
+    @Volatile
+    private var logsSinceTrim = 0
 
     suspend fun logTrafficEvent(
         appName: String,
@@ -131,18 +152,23 @@ class LeakCordonRepository(
             BlockReason.NETWORK_POLICY -> "Network / Mode Policy"
             else -> attribution?.category
         }
-        dao.insertTrafficLogWithRollingCleanup(
-            TrafficLogEntity(
-                appName = appName,
-                packageName = packageName,
-                domain = domain,
-                queryType = queryType,
-                isBlocked = isBlocked,
-                blockReason = blockReason.name,
-                companyName = companyName ?: attribution?.company,
-                trackerCategory = trackerCategory ?: attribution?.category ?: fallbackCategory
-            )
+        val entity = TrafficLogEntity(
+            appName = appName,
+            packageName = packageName,
+            domain = domain,
+            queryType = queryType,
+            isBlocked = isBlocked,
+            blockReason = blockReason.name,
+            companyName = companyName ?: attribution?.company,
+            trackerCategory = trackerCategory ?: attribution?.category ?: fallbackCategory
         )
+        logsSinceTrim++
+        if (logsSinceTrim >= 50) {
+            logsSinceTrim = 0
+            dao.insertTrafficLogWithRollingCleanup(entity)
+        } else {
+            dao.insertTrafficLog(entity)
+        }
         if (isBlocked && packageName != "system") {
             dao.incrementAppBlockedCount(packageName)
         }
@@ -177,18 +203,39 @@ class LeakCordonRepository(
         val ruleEngine = createRuleEngine()
         val customRules = dao.getCustomDomainRulesOnce()
         val trimmed = domainOrIpInput.trim()
+        val paymentSafe = settings.isPaymentSafeModeCurrentlyActive()
+        val strictMode = settings.strictTrackerBlocking ||
+            settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
+            settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD
+        val oemEnabled = settings.oemTelemetryBlockingEnabled ||
+            settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN
+
+        val isIpv4Literal = CidrRange.ipv4StringToInt(trimmed) != null
+        val ipVerdict = if (isIpv4Literal) {
+            runCatching {
+                ruleEngine.evaluateDestinationIp(
+                    destIpBytes = InetAddress.getByName(trimmed).address,
+                    destIpString = trimmed,
+                    destPort = 443,
+                    blockPublicDnsBypass = settings.blockDoHBypassEnabled && !paymentSafe
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
 
         val wirePacket = DnsPacketParser.buildTestIpv4UdpDnsQuery(trimmed)
         val parsed = DnsPacketParser.parseDnsQuery(wirePacket, wirePacket.size)
         val targetDomain = parsed?.domain ?: trimmed.lowercase()
 
-        val verdict = ruleEngine.evaluateDomain(
+        val verdict = ipVerdict ?: ruleEngine.evaluateDomain(
             rawDomain = targetDomain,
             customRules = customRules,
-            strictMode = settings.strictTrackerBlocking,
-            paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive()
+            strictMode = strictMode,
+            paymentSafeMode = paymentSafe,
+            oemTelemetryOverride = oemEnabled
         )
-        if (verdict.blocked && parsed != null) {
+        if (verdict.blocked && parsed != null && !isIpv4Literal) {
             DnsPacketParser.buildSinkholeDnsResponse(parsed, zeroIpAnswer = true)
         }
 
@@ -198,11 +245,11 @@ class LeakCordonRepository(
                 appName = appName,
                 packageName = packageName,
                 domain = verdict.domain,
-                queryType = if (verdict.blockReason == BlockReason.IP_AD_RANGE) "RAW_IP" else (parsed?.qTypeName ?: "A"),
+                queryType = if (isIpv4Literal || verdict.blockReason == BlockReason.IP_AD_RANGE) "RAW_IP" else (parsed?.qTypeName ?: "A"),
                 isBlocked = verdict.blocked,
                 blockReason = verdict.blockReason.name,
-                companyName = attribution?.company,
-                trackerCategory = attribution?.category
+                companyName = verdict.companyName ?: attribution?.company,
+                trackerCategory = verdict.trackerCategory ?: attribution?.category
             )
         )
         preferences.incrementTrafficCounters(blocked = verdict.blocked)

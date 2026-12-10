@@ -170,6 +170,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         screenGuardDetector.startMonitoring()
+        viewModelScope.launch {
+            if (!LocalFirewallVpnService.isTunnelActive) {
+                val snap = runCatching { repository.preferences.getSnapshot() }.getOrNull()
+                if (snap?.vpnCurrentlyRunning == true) {
+                    repository.preferences.setVpnRunning(false)
+                }
+            }
+        }
         refreshInstalledApps()
     }
 
@@ -214,7 +222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val intent = Intent(ctx, LocalFirewallVpnService::class.java).apply {
                 action = LocalFirewallVpnService.ACTION_RELOAD
             }
-            runCatching { ctx.startService(intent) }
+            runCatching { androidx.core.content.ContextCompat.startForegroundService(ctx, intent) }
         }
     }
 
