@@ -1,19 +1,23 @@
 package com.example.data.repository
 
 import android.content.Context
-import com.example.data.db.AppFirewallMode
-import com.example.data.db.AppRuleEntity
-import com.example.data.db.CustomDomainRuleEntity
-import com.example.data.db.DnsLogEntity
-import com.example.data.db.LeakCordonDao
-import com.example.data.db.LeakCordonDatabase
-import com.example.data.db.SanitizedLinkEntity
+import com.example.data.AppDatabase
+import com.example.data.AppRuleEntity
+import com.example.data.BlockReason
+import com.example.data.CustomDomainRuleEntity
+import com.example.data.ExportedFileInfo
+import com.example.data.FirewallDao
+import com.example.data.SanitizedLinkEntity
+import com.example.data.TrafficLogEntity
+import com.example.data.TrafficLogExporter
 import com.example.data.prefs.FirewallPreferences
 import com.example.data.prefs.FirewallSettings
+import com.example.engine.AssetRuleLoader
 import com.example.engine.BankingAppDetector
 import com.example.engine.DnsPacketParser
 import com.example.engine.DomainVerdict
 import com.example.engine.LinkSanitizerEngine
+import com.example.engine.LocalRuleBundle
 import com.example.engine.SanitizeResult
 import com.example.engine.TrackerBlocklistEngine
 import kotlinx.coroutines.Dispatchers
@@ -22,27 +26,39 @@ import kotlinx.coroutines.withContext
 
 class LeakCordonRepository(
     private val context: Context,
-    private val dao: LeakCordonDao = LeakCordonDatabase.getInstance(context).leakCordonDao(),
+    private val dao: FirewallDao = AppDatabase.getInstance(context).firewallDao(),
     val preferences: FirewallPreferences = FirewallPreferences(context)
 ) {
 
     val settingsFlow: Flow<FirewallSettings> = preferences.settingsFlow
     val appRulesFlow: Flow<List<AppRuleEntity>> = dao.observeAppRules()
-    val recentDnsLogsFlow: Flow<List<DnsLogEntity>> = dao.observeRecentDnsLogs()
-    val blockedDnsCountFlow: Flow<Int> = dao.observeBlockedDnsCount()
-    val totalDnsCountFlow: Flow<Int> = dao.observeTotalDnsCount()
+    val recentTrafficLogsFlow: Flow<List<TrafficLogEntity>> = dao.observeRecentTrafficLogs()
+    val blockedTrafficCountFlow: Flow<Int> = dao.observeBlockedTrafficCount()
+    val totalTrafficCountFlow: Flow<Int> = dao.observeTotalTrafficCount()
     val customDomainRulesFlow: Flow<List<CustomDomainRuleEntity>> = dao.observeCustomDomainRules()
     val sanitizedLinksFlow: Flow<List<SanitizedLinkEntity>> = dao.observeSanitizedLinks()
     val totalStrippedParamsFlow: Flow<Int> = dao.observeTotalStrippedParams()
+
+    fun getLocalRuleBundle(): LocalRuleBundle = AssetRuleLoader.loadFromAssets(context)
 
     suspend fun syncInstalledApps() = withContext(Dispatchers.IO) {
         val scanned = BankingAppDetector.scanInstalledApps(context)
         dao.insertAppRulesIfMissing(scanned)
     }
 
-    suspend fun setAppFirewallMode(packageName: String, mode: AppFirewallMode) =
+    suspend fun setBypassForBanking(packageName: String, bypassed: Boolean) =
         withContext(Dispatchers.IO) {
-            dao.updateAppFirewallMode(packageName, mode.name)
+            dao.updateBypassForBanking(packageName, bypassed)
+        }
+
+    suspend fun setInternetBlocked(packageName: String, blocked: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateInternetBlocked(packageName, blocked)
+        }
+
+    suspend fun setAdBlockEnabled(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateAdBlockEnabled(packageName, enabled)
         }
 
     suspend fun getAllAppRulesOnce(): List<AppRuleEntity> = withContext(Dispatchers.IO) {
@@ -71,64 +87,86 @@ class LeakCordonRepository(
         dao.deleteCustomDomainRule(domain)
     }
 
-    suspend fun logDnsInspection(
-        domain: String,
-        category: String,
-        action: String,
+    suspend fun logTrafficEvent(
+        appName: String,
         packageName: String,
-        queryType: String
+        domain: String,
+        queryType: String,
+        isBlocked: Boolean,
+        blockReason: BlockReason
     ) = withContext(Dispatchers.IO) {
-        dao.insertDnsLog(
-            DnsLogEntity(
-                domain = domain,
-                category = category,
-                action = action,
+        dao.insertTrafficLogWithRollingCleanup(
+            TrafficLogEntity(
+                appName = appName,
                 packageName = packageName,
-                queryType = queryType
+                domain = domain,
+                queryType = queryType,
+                isBlocked = isBlocked,
+                blockReason = blockReason.name
             )
         )
-        if (action == "BLOCKED" && packageName != "system") {
+        if (isBlocked && packageName != "system") {
             dao.incrementAppBlockedCount(packageName)
         }
         preferences.incrementPacketsInspected(1L)
     }
 
-    suspend fun clearDnsLogs() = withContext(Dispatchers.IO) {
-        dao.clearDnsLogs()
+    suspend fun clearTrafficLogs() = withContext(Dispatchers.IO) {
+        dao.clearTrafficLogs()
+    }
+
+    suspend fun exportLogsAsCsv(): Result<ExportedFileInfo> = withContext(Dispatchers.IO) {
+        val logs = dao.getLatestTrafficLogsOnce()
+        TrafficLogExporter.exportCsvToDownloads(context, logs)
+    }
+
+    suspend fun exportLogsAsPcap(): Result<ExportedFileInfo> = withContext(Dispatchers.IO) {
+        val logs = dao.getLatestTrafficLogsOnce()
+        TrafficLogExporter.exportPcapToDownloads(context, logs)
     }
 
     /**
-     * Runs a real wire-format IPv4/UDP DNS query through DnsPacketParser + TrackerBlocklistEngine
-     * and records the inspection in Room.
+     * Runs a real wire-format IPv4/UDP DNS query (or raw IPv4 CIDR probe) through
+     * AssetRuleLoader + DnsPacketParser + TrackerBlocklistEngine and logs it to Room
+     * with automatic 2,500-entry rolling retention.
      */
-    suspend fun probeDomainLocally(domainInput: String, packageName: String = "local.probe"): DomainVerdict =
-        withContext(Dispatchers.IO) {
-            val settings = preferences.getSnapshot()
-            val customRules = dao.getCustomDomainRulesOnce()
-            val wirePacket = DnsPacketParser.buildTestIpv4UdpDnsQuery(domainInput.trim())
-            val parsed = DnsPacketParser.parseIpv4UdpDnsQuery(wirePacket, wirePacket.size)
-            val targetDomain = parsed?.domain ?: domainInput.trim().lowercase()
-            val verdict = TrackerBlocklistEngine.evaluateDomain(
-                rawDomain = targetDomain,
-                customRules = customRules,
-                strictMode = settings.strictTrackerBlocking
-            )
-            if (verdict.blocked && parsed != null) {
-                // Generate RFC 1035 NXDOMAIN sinkhole frame locally to validate response builder
-                DnsPacketParser.buildSinkholeDnsResponse(parsed)
-            }
-            dao.insertDnsLog(
-                DnsLogEntity(
-                    domain = verdict.domain,
-                    category = verdict.category,
-                    action = if (verdict.blocked) "BLOCKED" else "ALLOWED",
-                    packageName = packageName,
-                    queryType = parsed?.qTypeName ?: "A"
-                )
-            )
-            preferences.incrementPacketsInspected(1L)
-            verdict
+    suspend fun probeDomainLocally(
+        domainOrIpInput: String,
+        appName: String = "Local Wire Probe",
+        packageName: String = "com.leakcordon.probe"
+    ): DomainVerdict = withContext(Dispatchers.IO) {
+        val settings = preferences.getSnapshot()
+        val bundle = getLocalRuleBundle()
+        val customRules = dao.getCustomDomainRulesOnce()
+        val trimmed = domainOrIpInput.trim()
+
+        val wirePacket = DnsPacketParser.buildTestIpv4UdpDnsQuery(trimmed)
+        val parsed = DnsPacketParser.parseIpv4UdpDnsQuery(wirePacket, wirePacket.size)
+        val targetDomain = parsed?.domain ?: trimmed.lowercase()
+
+        val verdict = TrackerBlocklistEngine.evaluateDomain(
+            rawDomain = targetDomain,
+            ruleBundle = bundle,
+            customRules = customRules,
+            strictMode = settings.strictTrackerBlocking
+        )
+        if (verdict.blocked && parsed != null) {
+            DnsPacketParser.buildSinkholeDnsResponse(parsed)
         }
+
+        dao.insertTrafficLogWithRollingCleanup(
+            TrafficLogEntity(
+                appName = appName,
+                packageName = packageName,
+                domain = verdict.domain,
+                queryType = if (verdict.blockReason == BlockReason.IP_AD_RANGE) "RAW_IP" else (parsed?.qTypeName ?: "A"),
+                isBlocked = verdict.blocked,
+                blockReason = verdict.blockReason.name
+            )
+        )
+        preferences.incrementPacketsInspected(1L)
+        verdict
+    }
 
     suspend fun sanitizeAndSaveLink(rawInput: String): SanitizeResult? = withContext(Dispatchers.IO) {
         val result = LinkSanitizerEngine.sanitizeTextOrUrl(rawInput) ?: return@withContext null

@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -33,16 +31,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -50,13 +49,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.db.AppFirewallMode
-import com.example.data.db.AppRuleEntity
+import com.example.data.AppRuleEntity
 import com.example.ui.AppFilterTab
 import com.example.ui.MainUiState
 import com.example.ui.theme.CordonAmber
 import com.example.ui.theme.CordonCrimson
 import com.example.ui.theme.CordonEmerald
+import com.example.ui.theme.CordonObsidian
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
@@ -64,7 +63,9 @@ fun AppsFirewallScreen(
     state: MainUiState,
     onSearchChange: (String) -> Unit,
     onSelectFilter: (AppFilterTab) -> Unit,
-    onSetAppMode: (String, AppFirewallMode) -> Unit,
+    onSetBypassForBanking: (String, Boolean) -> Unit,
+    onSetInternetBlocked: (String, Boolean) -> Unit,
+    onSetAdBlockEnabled: (String, Boolean) -> Unit,
     onRefreshApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -76,9 +77,9 @@ fun AppsFirewallScreen(
                 app.packageName.lowercase().contains(query)
             val matchesTab = when (state.appFilterTab) {
                 AppFilterTab.ALL -> true
-                AppFilterTab.BANKING -> app.isBankingApp || app.firewallMode == AppFirewallMode.BYPASS.name
-                AppFilterTab.MONITORED -> app.firewallMode == AppFirewallMode.MONITOR.name
-                AppFilterTab.BLOCKED -> app.firewallMode == AppFirewallMode.BLOCKED.name
+                AppFilterTab.BANKING -> app.isBypassedForBanking
+                AppFilterTab.ADBLOCK -> app.isAdBlockEnabled && !app.isBypassedForBanking
+                AppFilterTab.BLOCKED -> app.isInternetBlocked
             }
             matchesQuery && matchesTab
         }
@@ -178,7 +179,9 @@ fun AppsFirewallScreen(
                 items(filteredApps, key = { it.packageName }) { app ->
                     AppFirewallCard(
                         app = app,
-                        onSetMode = { mode -> onSetAppMode(app.packageName, mode) }
+                        onSetBypass = { onSetBypassForBanking(app.packageName, it) },
+                        onSetInternetBlocked = { onSetInternetBlocked(app.packageName, it) },
+                        onSetAdBlock = { onSetAdBlockEnabled(app.packageName, it) }
                     )
                 }
             }
@@ -189,7 +192,9 @@ fun AppsFirewallScreen(
 @Composable
 private fun AppFirewallCard(
     app: AppRuleEntity,
-    onSetMode: (AppFirewallMode) -> Unit
+    onSetBypass: (Boolean) -> Unit,
+    onSetInternetBlocked: (Boolean) -> Unit,
+    onSetAdBlock: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val appIconBitmap = remember(app.packageName) {
@@ -198,9 +203,6 @@ private fun AppFirewallCard(
             drawableToImageBitmap(drawable)
         }.getOrNull()
     }
-
-    val currentMode = runCatching { AppFirewallMode.valueOf(app.firewallMode) }
-        .getOrDefault(AppFirewallMode.MONITOR)
 
     Surface(
         modifier = Modifier
@@ -212,7 +214,7 @@ private fun AppFirewallCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -253,7 +255,7 @@ private fun AppFirewallCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (app.isBankingApp) {
+                        if (app.isBypassedForBanking) {
                             Surface(
                                 color = CordonAmber.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(6.dp)
@@ -265,12 +267,12 @@ private fun AppFirewallCard(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.AccountBalance,
-                                        contentDescription = "Banking App",
+                                        contentDescription = "Banking Bypass",
                                         tint = CordonAmber,
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
-                                        text = "BANK",
+                                        text = "BYPASS",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = CordonAmber,
                                         fontWeight = FontWeight.Bold
@@ -304,32 +306,63 @@ private fun AppFirewallCard(
                 }
             }
 
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val modes = listOf(
-                    Triple(AppFirewallMode.MONITOR, "DNS Filter", CordonEmerald),
-                    Triple(AppFirewallMode.BYPASS, "Bypass", CordonAmber),
-                    Triple(AppFirewallMode.BLOCKED, "Block", CordonCrimson)
+                CompactAppToggle(
+                    label = "Ad Block",
+                    checked = app.isAdBlockEnabled,
+                    accent = CordonEmerald,
+                    onCheckedChange = onSetAdBlock,
+                    testTag = "app_adblock_${app.packageName}"
                 )
-                modes.forEachIndexed { idx, (mode, label, _) ->
-                    SegmentedButton(
-                        selected = currentMode == mode,
-                        onClick = { onSetMode(mode) },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
-                        modifier = Modifier.testTag("app_mode_${app.packageName}_${mode.name.lowercase()}")
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1
-                        )
-                    }
-                }
+                CompactAppToggle(
+                    label = "Bank Bypass",
+                    checked = app.isBypassedForBanking,
+                    accent = CordonAmber,
+                    onCheckedChange = onSetBypass,
+                    testTag = "app_bypass_${app.packageName}"
+                )
+                CompactAppToggle(
+                    label = "Block Net",
+                    checked = app.isInternetBlocked,
+                    accent = CordonCrimson,
+                    onCheckedChange = onSetInternetBlocked,
+                    testTag = "app_block_${app.packageName}"
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun CompactAppToggle(
+    label: String,
+    checked: Boolean,
+    accent: Color,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.minimumInteractiveComponentSize()
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = CordonObsidian,
+                checkedTrackColor = accent
+            ),
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 

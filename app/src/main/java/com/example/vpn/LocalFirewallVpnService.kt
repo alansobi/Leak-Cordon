@@ -15,11 +15,13 @@ import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
-import com.example.data.db.AppFirewallMode
-import com.example.data.db.CustomDomainRuleEntity
+import com.example.data.AppRuleEntity
+import com.example.data.BlockReason
+import com.example.data.CustomDomainRuleEntity
 import com.example.data.prefs.FirewallSettings
 import com.example.data.repository.LeakCordonRepository
 import com.example.engine.DnsPacketParser
+import com.example.engine.LocalRuleBundle
 import com.example.engine.TrackerBlocklistEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -125,7 +127,9 @@ class LocalFirewallVpnService : VpnService() {
         startForegroundWithType(settings.paymentBypassActive)
 
         val appRules = repository.getAllAppRulesOnce()
+        val ruleMap = appRules.associateBy { it.packageName }
         val customRules = repository.getCustomDomainRulesOnce()
+        val ruleBundle = repository.getLocalRuleBundle()
 
         val builder = Builder()
             .setSession(getString(R.string.app_name))
@@ -135,15 +139,22 @@ class LocalFirewallVpnService : VpnService() {
             .addRoute(VIRTUAL_DNS, 32)
             .setBlocking(true)
 
-        // Always exclude Leak Cordon itself from TUN inspection
+        // Exclude Leak Cordon itself
         runCatching { builder.addDisallowedApplication(packageName) }
 
-        // Exclude BYPASS apps and Banking Auto-Bypass apps so financial/UPI traffic is untouched
+        // Exclude banking/UPI/government apps & explicitly bypassed apps from TUN
         appRules.forEach { rule ->
-            val shouldBypass = rule.firewallMode == AppFirewallMode.BYPASS.name ||
-                (rule.isBankingApp && (settings.bankingAutoBypass || settings.paymentBypassActive))
+            val shouldBypass = rule.isBypassedForBanking &&
+                (settings.bankingAutoBypass || settings.paymentBypassActive)
             if (shouldBypass) {
                 runCatching { builder.addDisallowedApplication(rule.packageName) }
+            }
+        }
+
+        // Also disallow any package from banking_allowlist.json even before initial DB scan
+        if (settings.bankingAutoBypass || settings.paymentBypassActive) {
+            ruleBundle.bankingPackages.forEach { pkg ->
+                runCatching { builder.addDisallowedApplication(pkg) }
             }
         }
 
@@ -158,15 +169,11 @@ class LocalFirewallVpnService : VpnService() {
         tunInterface = pfd
         repository.preferences.setVpnRunning(true)
 
-        val blockedPackages = appRules
-            .filter { it.firewallMode == AppFirewallMode.BLOCKED.name }
-            .map { it.packageName }
-            .toSet()
-
         packetLoopJob = serviceScope.launch {
             runPacketInspectionLoop(
                 pfd = pfd,
-                blockedPackages = blockedPackages,
+                appRuleMap = ruleMap,
+                ruleBundle = ruleBundle,
                 customRules = customRules,
                 strictMode = settings.strictTrackerBlocking
             )
@@ -187,7 +194,8 @@ class LocalFirewallVpnService : VpnService() {
 
     private suspend fun runPacketInspectionLoop(
         pfd: ParcelFileDescriptor,
-        blockedPackages: Set<String>,
+        appRuleMap: Map<String, AppRuleEntity>,
+        ruleBundle: LocalRuleBundle,
         customRules: List<CustomDomainRuleEntity>,
         strictMode: Boolean
     ) {
@@ -203,43 +211,83 @@ class LocalFirewallVpnService : VpnService() {
 
             val parsedDns = DnsPacketParser.parseIpv4UdpDnsQuery(buffer, length)
             if (parsedDns != null) {
-                val ownerPkg = resolveOwnerPackage(cm, parsedDns)
-                val appBlocked = ownerPkg in blockedPackages
+                val ownerPkg = resolveOwnerPackage(cm, parsedDns.sourceIp, parsedDns.sourcePort, parsedDns.destIp, parsedDns.destPort, OsConstants.IPPROTO_UDP)
+                val appRule = appRuleMap[ownerPkg]
+                val appLabel = appRule?.appName ?: resolveAppLabel(ownerPkg)
+                val isAppInternetBlocked = appRule?.isInternetBlocked == true
+                val isAdBlockEnabled = appRule?.isAdBlockEnabled ?: true
+
                 val verdict = TrackerBlocklistEngine.evaluateDomain(
                     rawDomain = parsedDns.domain,
+                    ruleBundle = ruleBundle,
                     customRules = customRules,
                     strictMode = strictMode
                 )
 
-                val action = when {
-                    appBlocked || verdict.blocked -> "BLOCKED"
-                    else -> "ALLOWED"
+                val shouldBlock = isAppInternetBlocked || (isAdBlockEnabled && verdict.blocked)
+                val reason = when {
+                    isAppInternetBlocked -> BlockReason.APP_FIREWALL
+                    !isAdBlockEnabled && verdict.blocked -> BlockReason.ALLOWED
+                    else -> verdict.blockReason
                 }
 
-                // Always respond with NXDOMAIN locally for sinkholed trackers or blocked apps
                 val sinkholeReply = DnsPacketParser.buildSinkholeDnsResponse(parsedDns)
                 runCatching { output.write(sinkholeReply) }
 
-                repository.logDnsInspection(
-                    domain = verdict.domain,
-                    category = if (appBlocked && !verdict.blocked) "App Firewall" else verdict.category,
-                    action = action,
+                repository.logTrafficEvent(
+                    appName = appLabel,
                     packageName = ownerPkg,
-                    queryType = parsedDns.qTypeName
+                    domain = verdict.domain,
+                    queryType = parsedDns.qTypeName,
+                    isBlocked = shouldBlock,
+                    blockReason = reason
                 )
+            } else {
+                val ipHeader = DnsPacketParser.extractIpv4Header(buffer, length) ?: continue
+                val ipVerdict = TrackerBlocklistEngine.evaluateRawIpPacket(
+                    destIpBytes = ipHeader.destIp,
+                    destIpString = ipHeader.destIpString,
+                    ruleBundle = ruleBundle
+                )
+                if (ipVerdict != null) {
+                    val ownerPkg = resolveOwnerPackage(
+                        cm,
+                        ipHeader.sourceIp,
+                        ipHeader.sourcePort,
+                        ipHeader.destIp,
+                        ipHeader.destPort,
+                        ipHeader.protocol
+                    )
+                    val appLabel = appRuleMap[ownerPkg]?.appName ?: resolveAppLabel(ownerPkg)
+                    repository.logTrafficEvent(
+                        appName = appLabel,
+                        packageName = ownerPkg,
+                        domain = ipVerdict.domain,
+                        queryType = "RAW_IP",
+                        isBlocked = true,
+                        blockReason = BlockReason.IP_AD_RANGE
+                    )
+                }
             }
         }
     }
 
-    private fun resolveOwnerPackage(cm: ConnectivityManager?, dns: com.example.engine.ParsedDnsPacket): String {
+    private fun resolveOwnerPackage(
+        cm: ConnectivityManager?,
+        srcIp: ByteArray,
+        srcPort: Int,
+        dstIp: ByteArray,
+        dstPort: Int,
+        protocol: Int
+    ): String {
         if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "system"
         return runCatching {
-            val srcAddr = java.net.InetAddress.getByAddress(dns.sourceIp)
-            val dstAddr = java.net.InetAddress.getByAddress(dns.destIp)
+            val srcAddr = java.net.InetAddress.getByAddress(srcIp)
+            val dstAddr = java.net.InetAddress.getByAddress(dstIp)
             val uid = cm.getConnectionOwnerUid(
-                OsConstants.IPPROTO_UDP,
-                InetSocketAddress(srcAddr, dns.sourcePort),
-                InetSocketAddress(dstAddr, dns.destPort)
+                protocol,
+                InetSocketAddress(srcAddr, srcPort),
+                InetSocketAddress(dstAddr, dstPort)
             )
             if (uid > 0) {
                 packageManager.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid"
@@ -247,6 +295,14 @@ class LocalFirewallVpnService : VpnService() {
                 "system"
             }
         }.getOrDefault("system")
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        if (packageName == "system" || packageName.startsWith("uid:")) return "Android System"
+        return runCatching {
+            val appInfo = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(appInfo).toString()
+        }.getOrDefault(packageName)
     }
 
     private fun ensureNotificationChannel() {

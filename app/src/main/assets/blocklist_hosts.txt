@@ -1,0 +1,242 @@
+# Leak Cordon - 100% Local Hosts-Format Ad, Tracker, Telemetry & Phishing Blocklist
+# Format: 0.0.0.0 <domain>
+
+# === 1. MOBILE IN-APP AD SDKs ===
+# AdMob / Google Mobile Ads
+0.0.0.0 googleads.g.doubleclick.net
+0.0.0.0 pagead2.googlesyndication.com
+0.0.0.0 tpc.googlesyndication.com
+0.0.0.0 adservice.google.com
+0.0.0.0 adservice.google.co.in
+0.0.0.0 pubads.g.doubleclick.net
+0.0.0.0 securepubads.g.doubleclick.net
+0.0.0.0 fundingchoicesmessages.google.com
+0.0.0.0 app-measurement.com
+0.0.0.0 ade.googlesyndication.com
+
+# Unity Ads
+0.0.0.0 unityads.unity3d.com
+0.0.0.0 config.unityads.unity3d.com
+0.0.0.0 auction.unityads.unity3d.com
+0.0.0.0 adserver.unityads.unity3d.com
+0.0.0.0 webview.unityads.unity3d.com
+0.0.0.0 analytics.uca.cloud.unity3d.com
+0.0.0.0 cdp.cloud.unity3d.com
+
+# AppLovin
+0.0.0.0 a.applovin.com
+0.0.0.0 d.applovin.com
+0.0.0.0 rt.applovin.com
+0.0.0.0 ms.applovin.com
+0.0.0.0 api.applovin.com
+0.0.0.0 prod-a.applovin.com
+0.0.0.0 vid.applovin.com
+0.0.0.0 img.applovin.com
+0.0.0.0 assets.applovin.com
+
+# ironSource / Supersonic
+0.0.0.0 init.supersonicads.com
+0.0.0.0 outcome-ssp.supersonicads.com
+0.0.0.0 logs.supersonic.com
+0.0.0.0 mobilelogs.ironsrc.com
+0.0.0.0 mediation.ironsrc.com
+0.0.0.0 track.ironsrc.com
+0.0.0.0 ssp.ironsrc.com
+0.0.0.0 rv.ironsrc.com
+
+# Vungle / Liftoff
+0.0.0.0 ads.vungle.com
+0.0.0.0 api.vungle.com
+0.0.0.0 ingest.vungle.com
+0.0.0.0 events.vungle.com
+0.0.0.0 config.vungle.com
+0.0.0.0 cdn-lb.vungle.com
+
+# Chartboost
+0.0.0.0 chartboost.com
+0.0.0.0 live.chartboost.com
+0.0.0.0 da.chartboost.com
+0.0.0.0 mediation-sdk.chartboost.com
+
+# Meta Audience Network
+0.0.0.0 an.facebook.com
+0.0.0.0 pixel.facebook.com
+0.0.0.0 connect.facebook.net
+0.0.0.0 analytics.facebook.com
+0.0.0.0 ep1.facebook.com
+0.0.0.0 graph.instagram.com
+
+# InMobi
+0.0.0.0 ads.inmobi.com
+0.0.0.0 api.w.inmobi.com
+0.0.0.0 telemetry.sdk.inmobi.com
+0.0.0.0 config.inmobi.com
+0.0.0.0 et.w.inmobi.com
+0.0.0.0 dock.inmobi.com
+
+# StartApp / Start.io
+0.0.0.0 info.static.startappservice.com
+0.0.0.0 init.startappservice.com
+0.0.0.0 req.startappservice.com
+0.0.0.0 events.startappservice.com
+0.0.0.0 imp.startappservice.com
+0.0.0.0 track.startappservice.com
+
+# Mintegral
+0.0.0.0 net.rayjump.com
+0.0.0.0 configure.rayjump.com
+0.0.0.0 analytics.rayjump.com
+0.0.0.0 hb.rayjump.com
+0.0.0.0 sdk.mintegral.com
+0.0.0.0 adx.mintegral.com
+
+# Pangle / ByteDance Ads
+0.0.0.0 api-access.pangolin-sdk-toutiao.com
+0.0.0.0 api16-access-gcp.pangle.io
+0.0.0.0 log-api.pangolin-sdk-toutiao.com
+0.0.0.0 sf16-fe-tos-sg.i18n-pglstatp.com
+0.0.0.0 analytics.tiktok.com
+0.0.0.0 log-va.tiktokv.com
+0.0.0.0 mon.byteoversea.com
+
+# Tapjoy, Fyber, Smaato, AdColony, MoPub
+0.0.0.0 ws.tapjoyads.com
+0.0.0.0 rpc.tapjoy.com
+0.0.0.0 events.fyber.com
+0.0.0.0 service.fyber.com
+0.0.0.0 soma.smaato.net
+0.0.0.0 c29.smaato.net
+0.0.0.0 ads30.adcolony.com
+0.0.0.0 events3.adcolony.com
+0.0.0.0 wd.adcolony.com
+0.0.0.0 ads.mopub.com
+
+# === 2. WEB BANNER, POP-UP, VIDEO & NATIVE AD EXCHANGES ===
+0.0.0.0 doubleclick.net
+0.0.0.0 ad.doubleclick.net
+0.0.0.0 stats.g.doubleclick.net
+0.0.0.0 cm.g.doubleclick.net
+0.0.0.0 bid.g.doubleclick.net
+0.0.0.0 googlesyndication.com
+0.0.0.0 partner.googleadservices.com
+0.0.0.0 www.googleadservices.com
+0.0.0.0 google-analytics.com
+0.0.0.0 ssl.google-analytics.com
+0.0.0.0 analytics.google.com
+0.0.0.0 www.googletagmanager.com
+
+# Taboola & Outbrain
+0.0.0.0 cdn.taboola.com
+0.0.0.0 trc.taboola.com
+0.0.0.0 api.taboola.com
+0.0.0.0 images.taboola.com
+0.0.0.0 widgets.outbrain.com
+0.0.0.0 log.outbrain.com
+0.0.0.0 sync.outbrain.com
+0.0.0.0 traffic.outbrain.com
+
+# PubMatic, Criteo, Rubicon, OpenX, AppNexus, Index Exchange
+0.0.0.0 ads.pubmatic.com
+0.0.0.0 hbopenbid.pubmatic.com
+0.0.0.0 image2.pubmatic.com
+0.0.0.0 criteo.com
+0.0.0.0 bidder.criteo.com
+0.0.0.0 gum.criteo.com
+0.0.0.0 static.criteo.net
+0.0.0.0 fastlane.rubiconproject.com
+0.0.0.0 pixel.rubiconproject.com
+0.0.0.0 eus.rubiconproject.com
+0.0.0.0 rtb.openx.net
+0.0.0.0 u.openx.net
+0.0.0.0 ib.adnxs.com
+0.0.0.0 mediation.adnxs.com
+0.0.0.0 as-sec.casalemedia.com
+0.0.0.0 dsum-sec.casalemedia.com
+0.0.0.0 a.teads.tv
+0.0.0.0 t.teads.tv
+0.0.0.0 contextual.media.net
+0.0.0.0 trends.revcontent.com
+0.0.0.0 jsc.mgid.com
+0.0.0.0 servicer.mgid.com
+0.0.0.0 c1.popads.net
+0.0.0.0 c2.popads.net
+0.0.0.0 onclickalgo.com
+
+# Attribution, Fingerprinting & Session Replay
+0.0.0.0 app.adjust.com
+0.0.0.0 app.appsflyer.com
+0.0.0.0 launches.appsflyer.com
+0.0.0.0 inapps.appsflyer.com
+0.0.0.0 api.branch.io
+0.0.0.0 api2.branch.io
+0.0.0.0 api.mixpanel.com
+0.0.0.0 api-js.mixpanel.com
+0.0.0.0 api.amplitude.com
+0.0.0.0 api2.amplitude.com
+0.0.0.0 api.segment.io
+0.0.0.0 cdn.segment.com
+0.0.0.0 fpjs.io
+0.0.0.0 api.fpjs.io
+0.0.0.0 scorecardresearch.com
+0.0.0.0 sb.scorecardresearch.com
+0.0.0.0 pixel.quantserve.com
+0.0.0.0 tags.bluekai.com
+0.0.0.0 dpm.demdex.net
+0.0.0.0 omtrdc.net
+0.0.0.0 static.hotjar.com
+0.0.0.0 rs.fullstory.com
+0.0.0.0 clarity.ms
+
+# === 3. OEM / SYSTEM TELEMETRY & PHISHING DOMAINS ===
+# Xiaomi / MIUI Telemetry
+0.0.0.0 tracking.miui.com
+0.0.0.0 tracking.intl.miui.com
+0.0.0.0 data.mistat.xiaomi.com
+0.0.0.0 data.mistat.intl.xiaomi.com
+0.0.0.0 sdkconfig.ad.xiaomi.com
+0.0.0.0 sdkconfig.ad.intl.xiaomi.com
+0.0.0.0 api.ad.xiaomi.com
+
+# Samsung Telemetry & Ads
+0.0.0.0 samsungads.com
+0.0.0.0 config.samsungads.com
+0.0.0.0 events.samsungads.com
+0.0.0.0 metrics.samsung.com
+0.0.0.0 diagmon-service.samsungdm.com
+0.0.0.0 ssdk.samsung.com
+
+# OnePlus / Oppo / Realme / Vivo / Huawei Telemetry
+0.0.0.0 open.oneplus.net
+0.0.0.0 analytics.oneplus.cn
+0.0.0.0 data.ads.oppomobile.com
+0.0.0.0 ck.ads.oppomobile.com
+0.0.0.0 adsfs.oppomobile.com
+0.0.0.0 st.vivo.com.cn
+0.0.0.0 adlog.vivo.com.cn
+0.0.0.0 metrics.data.hicloud.com
+0.0.0.0 logservice.hicloud.com
+0.0.0.0 grs.hicloud.com
+
+# Microsoft / Apple / Crash & Device Telemetry
+0.0.0.0 mobile.events.data.microsoft.com
+0.0.0.0 vortex.data.microsoft.com
+0.0.0.0 watson.telemetry.microsoft.com
+0.0.0.0 in.appcenter.ms
+0.0.0.0 metrics.icloud.com
+0.0.0.0 crashlyticsreports-pa.googleapis.com
+0.0.0.0 firebaselogging.googleapis.com
+0.0.0.0 notify.bugsnag.com
+0.0.0.0 sessions.bugsnag.com
+0.0.0.0 sentry.io
+
+# Known Phishing, Adware & Malvertising Traps
+0.0.0.0 secure-login-verify-account.com
+0.0.0.0 update-kyc-banking-india.com
+0.0.0.0 upi-reward-claim-portal.com
+0.0.0.0 verify-paytm-kyc-now.com
+0.0.0.0 sbi-yono-kyc-update.com
+0.0.0.0 hdfc-netbanking-verify.com
+0.0.0.0 free-gift-spin-winner.com
+0.0.0.0 ad-redirector-pop.com
+0.0.0.0 click-track-offer.com
+0.0.0.0 mobile-apk-mirror-dl.com

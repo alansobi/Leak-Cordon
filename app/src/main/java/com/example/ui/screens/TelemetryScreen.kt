@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -46,13 +48,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.db.CustomDomainRuleEntity
-import com.example.data.db.DnsLogEntity
+import com.example.data.CustomDomainRuleEntity
+import com.example.data.TrafficLogEntity
 import com.example.ui.MainUiState
 import com.example.ui.TelemetryFilterTab
+import com.example.ui.theme.CordonAmber
 import com.example.ui.theme.CordonCrimson
+import com.example.ui.theme.CordonCyan
 import com.example.ui.theme.CordonEmerald
-import com.example.ui.theme.CordonObsidian
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -65,15 +68,18 @@ fun TelemetryScreen(
     onAddCustomRule: (String, String) -> Unit,
     onRemoveCustomRule: (String) -> Unit,
     onClearLogs: () -> Unit,
+    onExportCsv: () -> Unit,
+    onExportPcap: () -> Unit,
+    onDismissExportMessage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var domainInput by remember { mutableStateOf("") }
 
-    val filteredLogs = remember(state.dnsLogs, state.telemetryFilterTab) {
+    val filteredLogs = remember(state.trafficLogs, state.telemetryFilterTab) {
         when (state.telemetryFilterTab) {
-            TelemetryFilterTab.ALL -> state.dnsLogs
-            TelemetryFilterTab.BLOCKED -> state.dnsLogs.filter { it.action == "BLOCKED" }
-            TelemetryFilterTab.ALLOWED -> state.dnsLogs.filter { it.action != "BLOCKED" }
+            TelemetryFilterTab.ALL -> state.trafficLogs
+            TelemetryFilterTab.BLOCKED -> state.trafficLogs.filter { it.isBlocked }
+            TelemetryFilterTab.ALLOWED -> state.trafficLogs.filter { !it.isBlocked }
         }
     }
 
@@ -83,6 +89,81 @@ fun TelemetryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        item {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "EXPORT TRAFFIC VAULT (LATEST 2,500 LOGS)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onExportCsv,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_csv_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Export .CSV")
+                        }
+                        OutlinedButton(
+                            onClick = onExportPcap,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_pcap_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Export .PCAP")
+                        }
+                    }
+
+                    AnimatedVisibility(visible = state.exportStatusMessage != null) {
+                        state.exportStatusMessage?.let { msg ->
+                            Surface(
+                                color = CordonEmerald.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CordonEmerald,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onDismissExportMessage) {
+                                        Text("OK")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Surface(
                 modifier = Modifier
@@ -193,7 +274,7 @@ fun TelemetryScreen(
                         )
                     }
                 }
-                if (state.dnsLogs.isNotEmpty()) {
+                if (state.trafficLogs.isNotEmpty()) {
                     TextButton(
                         onClick = onClearLogs,
                         modifier = Modifier.testTag("clear_dns_logs_button")
@@ -226,11 +307,11 @@ fun TelemetryScreen(
                             modifier = Modifier.size(38.dp)
                         )
                         Text(
-                            text = "No DNS telemetry captured yet",
+                            text = "No traffic logs captured yet",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Engage the Local Cordon or run a DNS Wire Probe on the Cordon tab to inspect packets locally.",
+                            text = "Engage the Local Cordon or run a DNS & CIDR Wire Probe on the Cordon tab to inspect packets locally.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -239,10 +320,10 @@ fun TelemetryScreen(
             }
         } else {
             items(filteredLogs, key = { "log_${it.id}" }) { log ->
-                DnsLogCard(
+                TrafficLogCard(
                     log = log,
                     onToggleRule = {
-                        val nextRule = if (log.action == "BLOCKED") "ALLOW" else "BLOCK"
+                        val nextRule = if (log.isBlocked) "ALLOW" else "BLOCK"
                         onAddCustomRule(log.domain, nextRule)
                     }
                 )
@@ -304,12 +385,15 @@ private fun CustomRuleRow(
 }
 
 @Composable
-private fun DnsLogCard(
-    log: DnsLogEntity,
+private fun TrafficLogCard(
+    log: TrafficLogEntity,
     onToggleRule: () -> Unit
 ) {
-    val isBlocked = log.action == "BLOCKED"
-    val accent = if (isBlocked) CordonCrimson else CordonEmerald
+    val accent = when {
+        log.isBlocked -> CordonCrimson
+        log.blockReason == "WHITELISTED" -> CordonAmber
+        else -> CordonEmerald
+    }
     val timeText = remember(log.timestamp) {
         SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestamp))
     }
@@ -335,8 +419,8 @@ private fun DnsLogCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isBlocked) Icons.Rounded.Block else Icons.Rounded.CheckCircle,
-                    contentDescription = log.action,
+                    imageVector = if (log.isBlocked) Icons.Rounded.Block else Icons.Rounded.CheckCircle,
+                    contentDescription = log.blockReason,
                     tint = accent,
                     modifier = Modifier.size(18.dp)
                 )
@@ -344,20 +428,37 @@ private fun DnsLogCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = log.domain,
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        color = accent.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = log.blockReason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Text(
-                    text = log.domain,
-                    fontFamily = JetBrainsMonoFamily,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${log.category} · ${log.queryType} · ${log.packageName} · $timeText",
+                    text = "${log.appName} (${log.packageName}) · ${log.queryType} · $timeText",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = CordonCyan.copy(alpha = 0.85f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -368,8 +469,8 @@ private fun DnsLogCard(
                 modifier = Modifier.testTag("toggle_log_rule_${log.id}")
             ) {
                 Text(
-                    text = if (isBlocked) "Allow" else "Block",
-                    color = if (isBlocked) CordonEmerald else CordonCrimson
+                    text = if (log.isBlocked) "Allow" else "Block",
+                    color = if (log.isBlocked) CordonEmerald else CordonCrimson
                 )
             }
         }

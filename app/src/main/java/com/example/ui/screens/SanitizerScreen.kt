@@ -53,7 +53,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.db.SanitizedLinkEntity
+import com.example.data.SanitizedLinkEntity
 import com.example.ui.MainUiState
 import com.example.ui.theme.CordonAmber
 import com.example.ui.theme.CordonCrimson

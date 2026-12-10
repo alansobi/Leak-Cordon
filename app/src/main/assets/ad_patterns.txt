@@ -1,0 +1,72 @@
+# Leak Cordon - Local Regex Ad Patterns, DoH Leak Detectors & Hardcoded Ad-Server CIDR Ranges
+
+[REGEX_AD_PATTERNS]
+# Rotating ad/tracker subdomains (e.g., ad123.example.com, pixel-04.cdn.net)
+^([a-z0-9-]+\.)?ad(s|x|server|service|sys|tech|track|view|click|vert)[0-9-]*\..+
+^([a-z0-9-]+\.)?(banner|popunder|popup|prebid|vast|vpaid)[0-9-]*\..+
+^pixel[0-9-]*\..+
+^(track|tracking|telemetry|metrics|beacon|log|events|ingest|collector)[0-9-]*\..+
+^([a-z0-9-]+\.)*(doubleclick|googlesyndication|applovin|unityads|ironsrc|vungle|taboola|outbrain|criteo|pubmatic|rubiconproject|mintegral|startappservice|pangolin-sdk-toutiao)\..+
+^([a-z0-9-]+\.)*(appsflyer|adjust|branch|mixpanel|amplitude|segment|scorecardresearch|demdex|bluekai|omtrdc)\..+
+^([a-z0-9]{10,}\.)+(cloudfront\.net|akamaized\.net)$
+
+[DOH_LEAK_DOMAINS]
+# Public DNS-over-HTTPS / DNS-over-TLS endpoints blocked when apps attempt to bypass local DNS cordon
+dns.google
+dns.google.com
+8888.google
+cloudflare-dns.com
+1dot1dot1dot1.cloudflare-dns.com
+mozilla.cloudflare-dns.com
+dns.quad9.net
+dns9.quad9.net
+dns10.quad9.net
+dns11.quad9.net
+dns.adguard-dns.com
+dns.adguard.com
+dns.nextdns.io
+doh.opendns.com
+doh.cleanbrowsing.org
+dns.switch.ch
+
+[CNAME_CLOAK_ROOTS]
+# Known CNAME-cloaking analytics/ad delegation targets
+eulerian.net
+at-o.net
+commander1.com
+dns-finder.com
+omtrdc.net
+2o7.net
+pardot.com
+eloqua.com
+marketo.com
+adobedtm.com
+bkrtx.com
+crwdcntrl.net
+demdex.net
+
+[CIDR_AD_RANGES]
+# Hardcoded Ad-Server & Telemetry CIDR Ranges (catches raw IP connections without DNS)
+# AppLovin / Mediation Edge Ranges
+104.192.208.0/20
+199.180.192.0/22
+# Criteo Ad Delivery & Bidding Ranges
+178.250.0.0/19
+185.235.84.0/22
+# Taboola Native Ad Serving Ranges
+199.193.204.0/22
+205.234.172.0/22
+# Outbrain Ad Network Ranges
+192.229.160.0/20
+# PubMatic SSP / Ad Exchange Ranges
+198.232.160.0/20
+# OpenX Ad Exchange Ranges
+67.227.64.0/18
+# Magnite / Rubicon Project Ad Exchange Ranges
+69.173.144.0/20
+# Vungle / Liftoff Mobile Ad SDK Ranges
+54.148.0.0/15
+# Unity Ads Telemetry / Ad Edge
+35.227.192.0/18
+# Local Virtual Sinkhole / Test Ad IP Range
+198.51.100.0/24

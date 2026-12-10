@@ -4,16 +4,15 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.db.AppFirewallMode
-import com.example.data.db.AppRuleEntity
-import com.example.data.db.CustomDomainRuleEntity
-import com.example.data.db.DnsLogEntity
-import com.example.data.db.SanitizedLinkEntity
+import com.example.data.AppRuleEntity
+import com.example.data.CustomDomainRuleEntity
+import com.example.data.SanitizedLinkEntity
+import com.example.data.TrafficLogEntity
 import com.example.data.prefs.FirewallSettings
 import com.example.data.repository.LeakCordonRepository
 import com.example.engine.DomainVerdict
+import com.example.engine.LocalRuleBundle
 import com.example.engine.SanitizeResult
-import com.example.engine.TrackerBlocklistEngine
 import com.example.vpn.LocalFirewallVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,8 +24,8 @@ import kotlinx.coroutines.launch
 enum class AppFilterTab(val label: String) {
     ALL("All Apps"),
     BANKING("Banking Bypass"),
-    MONITORED("DNS Filtered"),
-    BLOCKED("Blocked")
+    ADBLOCK("Ad Block On"),
+    BLOCKED("Internet Blocked")
 }
 
 enum class TelemetryFilterTab(val label: String) {
@@ -38,18 +37,19 @@ enum class TelemetryFilterTab(val label: String) {
 data class MainUiState(
     val settings: FirewallSettings = FirewallSettings(),
     val appRules: List<AppRuleEntity> = emptyList(),
-    val dnsLogs: List<DnsLogEntity> = emptyList(),
+    val trafficLogs: List<TrafficLogEntity> = emptyList(),
     val customDomainRules: List<CustomDomainRuleEntity> = emptyList(),
     val sanitizedLinks: List<SanitizedLinkEntity> = emptyList(),
-    val blockedDnsCount: Int = 0,
-    val totalDnsCount: Int = 0,
+    val blockedTrafficCount: Int = 0,
+    val totalTrafficCount: Int = 0,
     val totalStrippedParams: Int = 0,
-    val builtInRulesCount: Int = TrackerBlocklistEngine.builtInRuleCount,
+    val ruleBundle: LocalRuleBundle = LocalRuleBundle(),
     val appSearchQuery: String = "",
     val appFilterTab: AppFilterTab = AppFilterTab.ALL,
     val telemetryFilterTab: TelemetryFilterTab = TelemetryFilterTab.ALL,
     val lastProbeVerdict: DomainVerdict? = null,
     val lastSanitizeResult: SanitizeResult? = null,
+    val exportStatusMessage: String? = null,
     val isScanningApps: Boolean = false
 )
 
@@ -59,18 +59,21 @@ private data class FilterAndResults(
     val telemetryFilter: TelemetryFilterTab,
     val lastProbe: DomainVerdict?,
     val lastSanitize: SanitizeResult?,
+    val exportMessage: String?,
     val isScanning: Boolean
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = LeakCordonRepository(application.applicationContext)
+    private val loadedRuleBundle = repository.getLocalRuleBundle()
 
     private val appSearchQuery = MutableStateFlow("")
     private val appFilterTab = MutableStateFlow(AppFilterTab.ALL)
     private val telemetryFilterTab = MutableStateFlow(TelemetryFilterTab.ALL)
     private val lastProbeVerdict = MutableStateFlow<DomainVerdict?>(null)
     private val lastSanitizeResult = MutableStateFlow<SanitizeResult?>(null)
+    private val exportStatusMessage = MutableStateFlow<String?>(null)
     private val isScanningApps = MutableStateFlow(false)
 
     private val filterFlow = combine(
@@ -79,6 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         telemetryFilterTab,
         lastProbeVerdict,
         lastSanitizeResult,
+        exportStatusMessage,
         isScanningApps
     ) { values ->
         FilterAndResults(
@@ -87,14 +91,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             telemetryFilter = values[2] as TelemetryFilterTab,
             lastProbe = values[3] as DomainVerdict?,
             lastSanitize = values[4] as SanitizeResult?,
-            isScanning = values[5] as Boolean
+            exportMessage = values[5] as String?,
+            isScanning = values[6] as Boolean
         )
     }
 
     private val dbFlow = combine(
         repository.settingsFlow,
         repository.appRulesFlow,
-        repository.recentDnsLogsFlow,
+        repository.recentTrafficLogsFlow,
         repository.customDomainRulesFlow,
         repository.sanitizedLinksFlow
     ) { settings, apps, logs, customRules, links ->
@@ -102,8 +107,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val countersFlow = combine(
-        repository.blockedDnsCountFlow,
-        repository.totalDnsCountFlow,
+        repository.blockedTrafficCountFlow,
+        repository.totalTrafficCountFlow,
         repository.totalStrippedParamsFlow
     ) { blocked, total, stripped ->
         Triple(blocked, total, stripped)
@@ -117,23 +122,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             settings = db.settings,
             appRules = db.apps,
-            dnsLogs = db.logs,
+            trafficLogs = db.logs,
             customDomainRules = db.customRules,
             sanitizedLinks = db.links,
-            blockedDnsCount = counters.first,
-            totalDnsCount = counters.second,
+            blockedTrafficCount = counters.first,
+            totalTrafficCount = counters.second,
             totalStrippedParams = counters.third,
+            ruleBundle = loadedRuleBundle,
             appSearchQuery = filters.searchQuery,
             appFilterTab = filters.appFilter,
             telemetryFilterTab = filters.telemetryFilter,
             lastProbeVerdict = filters.lastProbe,
             lastSanitizeResult = filters.lastSanitize,
+            exportStatusMessage = filters.exportMessage,
             isScanningApps = filters.isScanning
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MainUiState()
+        initialValue = MainUiState(ruleBundle = loadedRuleBundle)
     )
 
     init {
@@ -174,9 +181,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setAppFirewallMode(packageName: String, mode: AppFirewallMode) {
+    fun setBypassForBanking(packageName: String, bypassed: Boolean) {
         viewModelScope.launch {
-            repository.setAppFirewallMode(packageName, mode)
+            repository.setBypassForBanking(packageName, bypassed)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun setInternetBlocked(packageName: String, blocked: Boolean) {
+        viewModelScope.launch {
+            repository.setInternetBlocked(packageName, blocked)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun setAdBlockEnabled(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAdBlockEnabled(packageName, enabled)
             reloadVpnIfRunning()
         }
     }
@@ -241,10 +262,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearDnsLogs() {
+    fun clearTrafficLogs() {
         viewModelScope.launch {
-            repository.clearDnsLogs()
+            repository.clearTrafficLogs()
         }
+    }
+
+    fun exportLogsCsv() {
+        viewModelScope.launch {
+            val res = repository.exportLogsAsCsv()
+            exportStatusMessage.value = res.fold(
+                onSuccess = { "Exported ${it.exportedCount} logs to ${it.displayLocation}" },
+                onFailure = { "CSV export failed: ${it.message ?: "unknown error"}" }
+            )
+        }
+    }
+
+    fun exportLogsPcap() {
+        viewModelScope.launch {
+            val res = repository.exportLogsAsPcap()
+            exportStatusMessage.value = res.fold(
+                onSuccess = { "Captured ${it.exportedCount} packets to ${it.displayLocation}" },
+                onFailure = { "PCAP export failed: ${it.message ?: "unknown error"}" }
+            )
+        }
+    }
+
+    fun dismissExportMessage() {
+        exportStatusMessage.value = null
     }
 
     fun sanitizeLink(input: String) {
@@ -263,7 +308,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private data class DatabaseBundle(
         val settings: FirewallSettings,
         val apps: List<AppRuleEntity>,
-        val logs: List<DnsLogEntity>,
+        val logs: List<TrafficLogEntity>,
         val customRules: List<CustomDomainRuleEntity>,
         val links: List<SanitizedLinkEntity>
     )

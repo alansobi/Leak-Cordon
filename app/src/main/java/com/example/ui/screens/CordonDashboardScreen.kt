@@ -71,7 +71,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.db.AppFirewallMode
 import com.example.ui.MainUiState
 import com.example.ui.theme.CordonAmber
 import com.example.ui.theme.CordonCrimson
@@ -95,12 +94,10 @@ fun CordonDashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val isActive = state.settings.vpnCurrentlyRunning
-    val bankingBypassCount = state.appRules.count {
-        it.firewallMode == AppFirewallMode.BYPASS.name ||
-            (it.isBankingApp && state.settings.bankingAutoBypass)
-    }
+    val bankingBypassCount = state.appRules.count { it.isBypassedForBanking }
+    val bundle = state.ruleBundle
 
-    var probeText by remember { mutableStateOf("app-measurement.com") }
+    var probeText by remember { mutableStateOf("googleads.g.doubleclick.net") }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -112,8 +109,8 @@ fun CordonDashboardScreen(
             CordonHeroCard(
                 isActive = isActive,
                 paymentBypassActive = state.settings.paymentBypassActive,
-                builtInRulesCount = state.builtInRulesCount,
-                customRulesCount = state.customDomainRules.size,
+                totalRulesCount = bundle.totalRuleCount + state.customDomainRules.size,
+                whitelistCount = bundle.essentialWhitelist.size,
                 onToggleVpn = onToggleVpn
             )
         }
@@ -131,14 +128,14 @@ fun CordonDashboardScreen(
             ) {
                 MetricTile(
                     title = "Trackers Blocked",
-                    value = state.blockedDnsCount.toString(),
+                    value = state.blockedTrafficCount.toString(),
                     accent = CordonCrimson,
                     icon = Icons.Rounded.Block,
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
                     title = "DNS Inspected",
-                    value = state.totalDnsCount.toString(),
+                    value = state.totalTrafficCount.toString(),
                     accent = CordonCyan,
                     icon = Icons.Rounded.Dns,
                     modifier = Modifier.weight(1f)
@@ -175,6 +172,34 @@ fun CordonDashboardScreen(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
                     .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "ON-DEVICE RULE ENGINE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${bundle.blockedHosts.size} Hosts · ${bundle.regexAdPatterns.size} Regex · ${bundle.cidrAdRanges.size} Ad CIDRs · ${bundle.dohLeakDomains.size} DoH Leaks · ${bundle.bankingPackages.size} Banking Allowlist",
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CordonEmerald
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer
@@ -192,7 +217,7 @@ fun CordonDashboardScreen(
 
                     CordonToggleRow(
                         title = "Banking Auto-Bypass",
-                        subtitle = "Keep detected UPI & banking apps outside VPN tunnel",
+                        subtitle = "Keep UPI, banking & DigiLocker apps outside VPN tunnel",
                         icon = Icons.Rounded.AccountBalance,
                         accent = CordonAmber,
                         checked = state.settings.bankingAutoBypass,
@@ -209,8 +234,8 @@ fun CordonDashboardScreen(
                         testTag = "toggle_payment_bypass"
                     )
                     CordonToggleRow(
-                        title = "Strict Heuristic Blocking",
-                        subtitle = "Match tracker subdomains & telemetry keywords locally",
+                        title = "Regex & Subdomain Blocking",
+                        subtitle = "Catch rotating ad subdomains, CNAME cloaks & DoH leaks locally",
                         icon = Icons.Rounded.Security,
                         accent = CordonEmerald,
                         checked = state.settings.strictTrackerBlocking,
@@ -249,17 +274,17 @@ fun CordonDashboardScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Radar,
-                            contentDescription = "Local DNS Probe",
+                            contentDescription = "Local DNS & CIDR Probe",
                             tint = CordonCyan
                         )
                         Column {
                             Text(
-                                text = "Local DNS Wire Probe",
+                                text = "Local DNS & CIDR Wire Probe",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Simulate an RFC 1035 IPv4/UDP DNS packet through the offline filter",
+                                text = "Test domains, regex patterns, DoH endpoints, or raw IPv4 ad IPs locally",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -275,7 +300,7 @@ fun CordonDashboardScreen(
                             value = probeText,
                             onValueChange = { probeText = it },
                             singleLine = true,
-                            label = { Text("Domain to inspect") },
+                            label = { Text("Domain or IPv4 address") },
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
                             modifier = Modifier
                                 .weight(1f)
@@ -296,10 +321,11 @@ fun CordonDashboardScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            "app-measurement.com",
-                            "pixel.facebook.com",
-                            "api.fpjs.io",
-                            "wikipedia.org"
+                            "googleads.g.doubleclick.net",
+                            "adserver-99.example.org",
+                            "dns.google",
+                            "104.192.208.15",
+                            "mtalk.google.com"
                         ).forEach { sample ->
                             AssistChip(
                                 onClick = {
@@ -333,20 +359,20 @@ fun CordonDashboardScreen(
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = if (verdict.blocked) "SINKHOLED (NXDOMAIN)" else "ALLOWED",
+                                        text = "${if (verdict.blocked) "BLOCKED" else "PASSED"} · ${verdict.blockReason.name}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = vColor,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "${verdict.domain} · ${verdict.category}",
+                                        text = verdict.domain,
                                         fontFamily = JetBrainsMonoFamily,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     verdict.matchedRule?.let { rule ->
                                         Text(
-                                            text = "Matched local signature: $rule",
+                                            text = "Matched local rule: $rule",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -365,8 +391,8 @@ fun CordonDashboardScreen(
 private fun CordonHeroCard(
     isActive: Boolean,
     paymentBypassActive: Boolean,
-    builtInRulesCount: Int,
-    customRulesCount: Int,
+    totalRulesCount: Int,
+    whitelistCount: Int,
     onToggleVpn: (Boolean) -> Unit
 ) {
     val accentColor by animateColorAsState(
@@ -500,7 +526,7 @@ private fun CordonHeroCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${builtInRulesCount + customRulesCount} offline tracker & telemetry rules armed",
+                        text = "$totalRulesCount block rules · $whitelistCount essential OS/UPI safelist entries",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

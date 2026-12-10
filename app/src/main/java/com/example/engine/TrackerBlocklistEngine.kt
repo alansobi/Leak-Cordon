@@ -1,187 +1,147 @@
 package com.example.engine
 
-import com.example.data.db.CustomDomainRuleEntity
+import com.example.data.BlockReason
+import com.example.data.CustomDomainRuleEntity
 
 data class DomainVerdict(
     val domain: String,
     val blocked: Boolean,
-    val category: String,
+    val blockReason: BlockReason,
     val matchedRule: String?
 )
 
 object TrackerBlocklistEngine {
 
-    private val builtInTrackers: Map<String, String> = mapOf(
-        // Analytics & Behavioral Telemetry
-        "google-analytics.com" to "Analytics",
-        "ssl.google-analytics.com" to "Analytics",
-        "analytics.google.com" to "Analytics",
-        "app-measurement.com" to "Analytics",
-        "firebaselogging.googleapis.com" to "Telemetry",
-        "firebaseinstallations.googleapis.com" to "Telemetry",
-        "crashlytics.com" to "Telemetry",
-        "crashlyticsreports-pa.googleapis.com" to "Telemetry",
-        "app.adjust.com" to "Analytics",
-        "app.appsflyer.com" to "Analytics",
-        "launches.appsflyer.com" to "Analytics",
-        "inapps.appsflyer.com" to "Analytics",
-        "api.branch.io" to "Analytics",
-        "api2.branch.io" to "Analytics",
-        "api.mixpanel.com" to "Analytics",
-        "api-js.mixpanel.com" to "Analytics",
-        "api.amplitude.com" to "Analytics",
-        "api2.amplitude.com" to "Analytics",
-        "api.segment.io" to "Analytics",
-        "cdn.segment.com" to "Analytics",
-        "sentry.io" to "Telemetry",
-        "browser.sentry-cdn.com" to "Telemetry",
-        "notify.bugsnag.com" to "Telemetry",
-        "sessions.bugsnag.com" to "Telemetry",
-        "in.appcenter.ms" to "Telemetry",
-        "mobile.events.data.microsoft.com" to "Telemetry",
-        "vortex.data.microsoft.com" to "Telemetry",
-        "telemetry.sdk.inmobi.com" to "Telemetry",
-        "metrics.icloud.com" to "Telemetry",
-        "data.flurry.com" to "Analytics",
-        "logx.optimizely.com" to "Analytics",
-        "stats.g.doubleclick.net" to "Analytics",
-        "pixel.facebook.com" to "Analytics",
-        "analytics.tiktok.com" to "Analytics",
-        "log-va.tiktokv.com" to "Telemetry",
-        "mon.byteoversea.com" to "Telemetry",
-        "analytics.twitter.com" to "Analytics",
-        "t.co" to "Analytics",
-        "px.ads.linkedin.com" to "Analytics",
-        "tr.snapchat.com" to "Analytics",
-
-        // Ad Networks
-        "doubleclick.net" to "Ad Network",
-        "adservice.google.com" to "Ad Network",
-        "pagead2.googlesyndication.com" to "Ad Network",
-        "googleads.g.doubleclick.net" to "Ad Network",
-        "ads.mopub.com" to "Ad Network",
-        "ads.inmobi.com" to "Ad Network",
-        "api.applovin.com" to "Ad Network",
-        "d.applovin.com" to "Ad Network",
-        "rt.applovin.com" to "Ad Network",
-        "unityads.unity3d.com" to "Ad Network",
-        "config.unityads.unity3d.com" to "Ad Network",
-        "ads.vungle.com" to "Ad Network",
-        "api.vungle.com" to "Ad Network",
-        "ad.doubleclick.net" to "Ad Network",
-        "an.facebook.com" to "Ad Network",
-        "graph.instagram.com" to "Ad Network",
-        "ads.pubmatic.com" to "Ad Network",
-        "ib.adnxs.com" to "Ad Network",
-        "cdn.taboola.com" to "Ad Network",
-        "trc.taboola.com" to "Ad Network",
-        "widgets.outbrain.com" to "Ad Network",
-        "log.outbrain.com" to "Ad Network",
-        "ads.yahoo.com" to "Ad Network",
-        "adcolony.com" to "Ad Network",
-        "ads30.adcolony.com" to "Ad Network",
-        "criteo.com" to "Ad Network",
-        "bidder.criteo.com" to "Ad Network",
-        "mediation.adnxs.com" to "Ad Network",
-        "rubiconproject.com" to "Ad Network",
-        "openx.net" to "Ad Network",
-        "casalemedia.com" to "Ad Network",
-        "chartboost.com" to "Ad Network",
-        "live.chartboost.com" to "Ad Network",
-        "sdk.iad-01.braze.com" to "Ad Network",
-        "sdk.iad-03.braze.com" to "Ad Network",
-        "onesignal.com" to "Ad Network",
-        "api.onesignal.com" to "Ad Network",
-
-        // Fingerprinting & Cross-App Identity Brokers
-        "fpjs.io" to "Fingerprinting",
-        "api.fpjs.io" to "Fingerprinting",
-        "fingerprintjs.com" to "Fingerprinting",
-        "connect.facebook.net" to "Fingerprinting",
-        "graph.facebook.com" to "Fingerprinting",
-        "b-graph.facebook.com" to "Fingerprinting",
-        "id.rlcdn.com" to "Fingerprinting",
-        "pippio.com" to "Fingerprinting",
-        "tapad.com" to "Fingerprinting",
-        "pixel.tapad.com" to "Fingerprinting",
-        "bluekai.com" to "Fingerprinting",
-        "tags.bluekai.com" to "Fingerprinting",
-        "demdex.net" to "Fingerprinting",
-        "dpm.demdex.net" to "Fingerprinting",
-        "omtrdc.net" to "Fingerprinting",
-        "scorecardresearch.com" to "Fingerprinting",
-        "sb.scorecardresearch.com" to "Fingerprinting",
-        "quantserve.com" to "Fingerprinting",
-        "pixel.quantserve.com" to "Fingerprinting",
-        "krxd.net" to "Fingerprinting",
-        "exelator.com" to "Fingerprinting",
-        "mathtag.com" to "Fingerprinting",
-        "hotjar.com" to "Fingerprinting",
-        "static.hotjar.com" to "Fingerprinting",
-        "fullstory.com" to "Fingerprinting",
-        "rs.fullstory.com" to "Fingerprinting",
-        "clarity.ms" to "Fingerprinting"
+    private val fallbackBlockedHosts = setOf(
+        "google-analytics.com",
+        "app-measurement.com",
+        "doubleclick.net",
+        "googleads.g.doubleclick.net",
+        "pagead2.googlesyndication.com",
+        "adservice.google.com",
+        "unityads.unity3d.com",
+        "api.applovin.com",
+        "ads.vungle.com",
+        "ads.inmobi.com",
+        "pixel.facebook.com",
+        "an.facebook.com",
+        "cdn.taboola.com",
+        "widgets.outbrain.com",
+        "ads.pubmatic.com",
+        "criteo.com",
+        "app.adjust.com",
+        "app.appsflyer.com",
+        "api.fpjs.io"
     )
 
-    private val heuristicKeywords = listOf(
-        "doubleclick", "adservice", "appsflyer", "adjust.com", "mixpanel",
-        "amplitude", "crashlytics", "scorecardresearch", "demdex", "taboola",
-        "outbrain", "telemetry", "tracker", "pixel.", "adserver", "adsystem"
+    private val fallbackEssentialWhitelist = setOf(
+        "connectivitycheck.gstatic.com",
+        "mtalk.google.com",
+        "play.googleapis.com",
+        "playintegrity.googleapis.com",
+        "fcm.googleapis.com",
+        "time.android.com",
+        "npci.org.in"
     )
 
-    val builtInRuleCount: Int
-        get() = builtInTrackers.size
+    private val fallbackDohDomains = setOf(
+        "dns.google",
+        "cloudflare-dns.com",
+        "dns.quad9.net",
+        "dns.adguard-dns.com",
+        "dns.nextdns.io"
+    )
 
     fun evaluateDomain(
         rawDomain: String,
+        ruleBundle: LocalRuleBundle = LocalRuleBundle(),
         customRules: List<CustomDomainRuleEntity> = emptyList(),
         strictMode: Boolean = true
     ): DomainVerdict {
         val normalized = rawDomain.trim().trimEnd('.').lowercase()
         if (normalized.isEmpty()) {
-            return DomainVerdict(domain = normalized, blocked = false, category = "Clean", matchedRule = null)
+            return DomainVerdict(normalized, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = null)
         }
 
-        // 1. User custom rules always take highest precedence (ALLOW overrides blocklist; BLOCK blocks directly)
-        val customMatch = findMatchingCustomRule(normalized, customRules)
-        if (customMatch != null) {
-            return if (customMatch.ruleType == "ALLOW") {
-                DomainVerdict(
-                    domain = normalized,
-                    blocked = false,
-                    category = "Allowed Rule",
-                    matchedRule = customMatch.domain
-                )
-            } else {
-                DomainVerdict(
+        // 0. If the input itself is a raw IPv4 literal, test CIDR ad-server ranges immediately
+        CidrRange.ipv4StringToInt(normalized)?.let { ipInt ->
+            val cidrMatch = ruleBundle.cidrAdRanges.firstOrNull { it.contains(ipInt) }
+            if (cidrMatch != null) {
+                return DomainVerdict(
                     domain = normalized,
                     blocked = true,
-                    category = customMatch.category,
-                    matchedRule = customMatch.domain
+                    blockReason = BlockReason.IP_AD_RANGE,
+                    matchedRule = cidrMatch.cidr
                 )
             }
         }
 
-        // 2. Exact or subdomain suffix match in built-in local tracker database
-        val suffixMatch = findSuffixMatch(normalized)
-        if (suffixMatch != null) {
+        // 1. User custom rules always take highest precedence
+        val customMatch = findMatchingCustomRule(normalized, customRules)
+        if (customMatch != null) {
+            return if (customMatch.ruleType == "ALLOW") {
+                DomainVerdict(normalized, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = customMatch.domain)
+            } else {
+                DomainVerdict(normalized, blocked = true, blockReason = BlockReason.CUSTOM_RULE, matchedRule = customMatch.domain)
+            }
+        }
+
+        // 2. Essential OS / Play Integrity / FCM / Banking Whitelist
+        val whitelist = ruleBundle.essentialWhitelist.ifEmpty { fallbackEssentialWhitelist }
+        val whitelistedMatch = findSuffixMatch(normalized, whitelist)
+        if (whitelistedMatch != null) {
             return DomainVerdict(
                 domain = normalized,
-                blocked = true,
-                category = suffixMatch.second,
-                matchedRule = suffixMatch.first
+                blocked = false,
+                blockReason = BlockReason.WHITELISTED,
+                matchedRule = whitelistedMatch
             )
         }
 
-        // 3. Strict mode heuristic check for common tracker prefixes/substrings
+        // 3. DoH Leak Detection (apps attempting to bypass local VPN DNS sinkhole)
+        val dohSet = ruleBundle.dohLeakDomains.ifEmpty { fallbackDohDomains }
+        val dohMatch = findSuffixMatch(normalized, dohSet)
+        if (dohMatch != null) {
+            return DomainVerdict(
+                domain = normalized,
+                blocked = true,
+                blockReason = BlockReason.DOH_LEAK,
+                matchedRule = dohMatch
+            )
+        }
+
+        // 4. Hosts Blocklist (Ad SDKs, exchanges, OEM telemetry, phishing)
+        val hostSet = ruleBundle.blockedHosts.ifEmpty { fallbackBlockedHosts }
+        val hostMatch = findSuffixMatch(normalized, hostSet)
+        if (hostMatch != null) {
+            return DomainVerdict(
+                domain = normalized,
+                blocked = true,
+                blockReason = BlockReason.HOST_BLOCK,
+                matchedRule = hostMatch
+            )
+        }
+
+        // 5. CNAME Cloaking Root Detection
+        val cnameMatch = findSuffixMatch(normalized, ruleBundle.cnameCloakRoots)
+        if (cnameMatch != null) {
+            return DomainVerdict(
+                domain = normalized,
+                blocked = true,
+                blockReason = BlockReason.CNAME_CLOAK,
+                matchedRule = cnameMatch
+            )
+        }
+
+        // 6. Wildcard / Regex Ad Patterns
         if (strictMode) {
-            val matchedKeyword = heuristicKeywords.firstOrNull { normalized.contains(it) }
-            if (matchedKeyword != null) {
+            val regexMatch = ruleBundle.regexAdPatterns.firstOrNull { it.matches(normalized) }
+            if (regexMatch != null) {
                 return DomainVerdict(
                     domain = normalized,
                     blocked = true,
-                    category = "Telemetry",
-                    matchedRule = "*$matchedKeyword*"
+                    blockReason = BlockReason.REGEX_AD_PATTERN,
+                    matchedRule = regexMatch.pattern
                 )
             }
         }
@@ -189,8 +149,23 @@ object TrackerBlocklistEngine {
         return DomainVerdict(
             domain = normalized,
             blocked = false,
-            category = "Clean",
+            blockReason = BlockReason.ALLOWED,
             matchedRule = null
+        )
+    }
+
+    fun evaluateRawIpPacket(
+        destIpBytes: ByteArray,
+        destIpString: String,
+        ruleBundle: LocalRuleBundle
+    ): DomainVerdict? {
+        val ipInt = CidrRange.ipv4BytesToInt(destIpBytes) ?: return null
+        val matched = ruleBundle.cidrAdRanges.firstOrNull { it.contains(ipInt) } ?: return null
+        return DomainVerdict(
+            domain = destIpString,
+            blocked = true,
+            blockReason = BlockReason.IP_AD_RANGE,
+            matchedRule = matched.cidr
         )
     }
 
@@ -198,7 +173,6 @@ object TrackerBlocklistEngine {
         domain: String,
         rules: List<CustomDomainRuleEntity>
     ): CustomDomainRuleEntity? {
-        // Exact match first, then parent domain match
         val exact = rules.firstOrNull { it.domain.lowercase() == domain }
         if (exact != null) return exact
         return rules.firstOrNull { rule ->
@@ -207,18 +181,15 @@ object TrackerBlocklistEngine {
         }
     }
 
-    private fun findSuffixMatch(domain: String): Pair<String, String>? {
+    private fun findSuffixMatch(domain: String, domainSet: Set<String>): String? {
+        if (domainSet.isEmpty()) return null
         var current = domain
         while (current.isNotEmpty()) {
-            val cat = builtInTrackers[current]
-            if (cat != null) return current to cat
+            if (current in domainSet) return current
             val dotIdx = current.indexOf('.')
             if (dotIdx == -1) break
             current = current.substring(dotIdx + 1)
         }
         return null
     }
-
-    fun getBuiltInTrackerSamples(): List<Pair<String, String>> =
-        builtInTrackers.entries.map { it.key to it.value }
 }

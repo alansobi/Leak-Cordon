@@ -4,6 +4,20 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 
+data class Ipv4PacketHeader(
+    val protocol: Int,
+    val sourceIp: ByteArray,
+    val destIp: ByteArray,
+    val sourcePort: Int,
+    val destPort: Int
+) {
+    val destIpString: String
+        get() = "${destIp[0].toInt() and 0xFF}.${destIp[1].toInt() and 0xFF}.${destIp[2].toInt() and 0xFF}.${destIp[3].toInt() and 0xFF}"
+
+    val sourceIpString: String
+        get() = "${sourceIp[0].toInt() and 0xFF}.${sourceIp[1].toInt() and 0xFF}.${sourceIp[2].toInt() and 0xFF}.${sourceIp[3].toInt() and 0xFF}"
+}
+
 data class ParsedDnsPacket(
     val sourceIp: ByteArray,
     val destIp: ByteArray,
@@ -47,8 +61,36 @@ data class ParsedDnsPacket(
 
 object DnsPacketParser {
 
+    private const val PROTO_TCP = 6
     private const val PROTO_UDP = 17
     private const val DNS_PORT = 53
+
+    fun extractIpv4Header(packet: ByteArray, length: Int): Ipv4PacketHeader? {
+        if (length < 20) return null
+        val version = (packet[0].toInt() ushr 4) and 0x0F
+        if (version != 4) return null
+        val ihl = (packet[0].toInt() and 0x0F) * 4
+        if (ihl < 20 || length < ihl) return null
+
+        val protocol = packet[9].toInt() and 0xFF
+        val srcIp = packet.copyOfRange(12, 16)
+        val dstIp = packet.copyOfRange(16, 20)
+
+        var srcPort = 0
+        var dstPort = 0
+        if ((protocol == PROTO_TCP || protocol == PROTO_UDP) && length >= ihl + 4) {
+            srcPort = ((packet[ihl].toInt() and 0xFF) shl 8) or (packet[ihl + 1].toInt() and 0xFF)
+            dstPort = ((packet[ihl + 2].toInt() and 0xFF) shl 8) or (packet[ihl + 3].toInt() and 0xFF)
+        }
+
+        return Ipv4PacketHeader(
+            protocol = protocol,
+            sourceIp = srcIp,
+            destIp = dstIp,
+            sourcePort = srcPort,
+            destPort = dstPort
+        )
+    }
 
     fun parseIpv4UdpDnsQuery(packet: ByteArray, length: Int): ParsedDnsPacket? {
         if (length < 28) return null
@@ -72,7 +114,6 @@ object DnsPacketParser {
         val txId = ((packet[dnsOffset].toInt() and 0xFF) shl 8) or (packet[dnsOffset + 1].toInt() and 0xFF)
         val flags = ((packet[dnsOffset + 2].toInt() and 0xFF) shl 8) or (packet[dnsOffset + 3].toInt() and 0xFF)
 
-        // QR bit must be 0 (query)
         if ((flags and 0x8000) != 0) return null
 
         val qdCount = ((packet[dnsOffset + 4].toInt() and 0xFF) shl 8) or (packet[dnsOffset + 5].toInt() and 0xFF)
@@ -100,9 +141,6 @@ object DnsPacketParser {
         )
     }
 
-    /**
-     * Builds a synthetic IPv4 + UDP + DNS packet for testing or local diagnostic probing.
-     */
     fun buildTestIpv4UdpDnsQuery(
         domain: String,
         qType: Int = 1,
@@ -117,7 +155,6 @@ object DnsPacketParser {
         val totalLength = 20 + udpLength
 
         val out = ByteArray(totalLength)
-        // IPv4 Header
         out[0] = 0x45
         out[1] = 0x00
         out[2] = ((totalLength ushr 8) and 0xFF).toByte()
@@ -126,7 +163,7 @@ object DnsPacketParser {
         out[5] = 0x01
         out[6] = 0x40
         out[7] = 0x00
-        out[8] = 64 // TTL
+        out[8] = 64
         out[9] = PROTO_UDP.toByte()
         System.arraycopy(srcIp, 0, out, 12, 4)
         System.arraycopy(dstIp, 0, out, 16, 4)
@@ -134,7 +171,6 @@ object DnsPacketParser {
         out[10] = ((ipChecksum ushr 8) and 0xFF).toByte()
         out[11] = (ipChecksum and 0xFF).toByte()
 
-        // UDP Header
         out[20] = ((srcPort ushr 8) and 0xFF).toByte()
         out[21] = (srcPort and 0xFF).toByte()
         out[22] = 0x00
@@ -142,21 +178,20 @@ object DnsPacketParser {
         out[24] = ((udpLength ushr 8) and 0xFF).toByte()
         out[25] = (udpLength and 0xFF).toByte()
 
-        // DNS Header
         val d = 28
         out[d] = ((transactionId ushr 8) and 0xFF).toByte()
         out[d + 1] = (transactionId and 0xFF).toByte()
-        out[d + 2] = 0x01 // RD = 1
+        out[d + 2] = 0x01
         out[d + 3] = 0x00
         out[d + 4] = 0x00
-        out[d + 5] = 0x01 // QDCOUNT = 1
+        out[d + 5] = 0x01
 
         System.arraycopy(qname, 0, out, d + 12, qname.size)
         val qEnd = d + 12 + qname.size
         out[qEnd] = ((qType ushr 8) and 0xFF).toByte()
         out[qEnd + 1] = (qType and 0xFF).toByte()
         out[qEnd + 2] = 0x00
-        out[qEnd + 3] = 0x01 // QCLASS IN
+        out[qEnd + 3] = 0x01
 
         val udpChecksum = computeUdpChecksum(out, 12, 16, 20, udpLength)
         out[26] = ((udpChecksum ushr 8) and 0xFF).toByte()
@@ -165,9 +200,6 @@ object DnsPacketParser {
         return out
     }
 
-    /**
-     * Builds an RFC 1035 NXDOMAIN (RCODE=3) sinkhole response packet wrapped in IPv4 + UDP.
-     */
     fun buildSinkholeDnsResponse(query: ParsedDnsPacket): ByteArray {
         val qname = encodeDomainName(query.domain)
         val dnsPayloadSize = 12 + qname.size + 4
@@ -175,7 +207,6 @@ object DnsPacketParser {
         val totalLength = 20 + udpLength
 
         val out = ByteArray(totalLength)
-        // IPv4 Header (swap src/dst)
         out[0] = 0x45
         out[1] = 0x00
         out[2] = ((totalLength ushr 8) and 0xFF).toByte()
@@ -192,7 +223,6 @@ object DnsPacketParser {
         out[10] = ((ipChecksum ushr 8) and 0xFF).toByte()
         out[11] = (ipChecksum and 0xFF).toByte()
 
-        // UDP Header (swap src/dst ports)
         out[20] = ((query.destPort ushr 8) and 0xFF).toByte()
         out[21] = (query.destPort and 0xFF).toByte()
         out[22] = ((query.sourcePort ushr 8) and 0xFF).toByte()
@@ -200,14 +230,13 @@ object DnsPacketParser {
         out[24] = ((udpLength ushr 8) and 0xFF).toByte()
         out[25] = (udpLength and 0xFF).toByte()
 
-        // DNS Header: QR=1, RD=1, RA=1, RCODE=3 (NXDOMAIN)
         val d = 28
         out[d] = ((query.transactionId ushr 8) and 0xFF).toByte()
         out[d + 1] = (query.transactionId and 0xFF).toByte()
         out[d + 2] = 0x81.toByte()
-        out[d + 3] = 0x83.toByte() // RA=1, RCODE=3
+        out[d + 3] = 0x83.toByte()
         out[d + 4] = 0x00
-        out[d + 5] = 0x01 // QDCOUNT = 1
+        out[d + 5] = 0x01
 
         System.arraycopy(qname, 0, out, d + 12, qname.size)
         val qEnd = d + 12 + qname.size
@@ -303,7 +332,6 @@ object DnsPacketParser {
         pseudo.putShort(udpLength.toShort())
         pseudo.put(packet, udpOffset, udpLength)
         val arr = pseudo.array()
-        // Zero out checksum field inside UDP copy before calculating
         arr[12 + 6] = 0
         arr[12 + 7] = 0
         val checksum = computeChecksum(arr, 0, arr.size)

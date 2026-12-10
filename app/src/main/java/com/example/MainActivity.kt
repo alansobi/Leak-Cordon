@@ -272,7 +272,9 @@ private fun LeakCordonAppShell(
                             state = uiState,
                             onSearchChange = viewModel::updateAppSearchQuery,
                             onSelectFilter = viewModel::selectAppFilter,
-                            onSetAppMode = viewModel::setAppFirewallMode,
+                            onSetBypassForBanking = viewModel::setBypassForBanking,
+                            onSetInternetBlocked = viewModel::setInternetBlocked,
+                            onSetAdBlockEnabled = viewModel::setAdBlockEnabled,
                             onRefreshApps = viewModel::refreshInstalledApps
                         )
                     }
@@ -282,7 +284,10 @@ private fun LeakCordonAppShell(
                             onSelectFilter = viewModel::selectTelemetryFilter,
                             onAddCustomRule = viewModel::addCustomDomainRule,
                             onRemoveCustomRule = viewModel::removeCustomDomainRule,
-                            onClearLogs = viewModel::clearDnsLogs
+                            onClearLogs = viewModel::clearTrafficLogs,
+                            onExportCsv = viewModel::exportLogsCsv,
+                            onExportPcap = viewModel::exportLogsPcap,
+                            onDismissExportMessage = viewModel::dismissExportMessage
                         )
                     }
                     composable(CordonDestination.Sanitizer.route) {

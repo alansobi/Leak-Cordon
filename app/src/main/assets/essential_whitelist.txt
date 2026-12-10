@@ -1,0 +1,98 @@
+# Leak Cordon - Essential OS, Play Integrity, Push & Banking/UPI Whitelist
+# Domains listed here are NEVER blocked locally so critical system checks,
+# certificate validation, push notifications, and UPI/banking handshakes work reliably.
+
+# Android Connectivity & Captive Portal Checks
+connectivitycheck.gstatic.com
+connectivitycheck.android.com
+clients1.google.com
+clients3.google.com
+clients4.google.com
+
+# Google Play Services, Play Integrity & SafetyNet
+play.googleapis.com
+android.googleapis.com
+android.clients.google.com
+playintegrity.googleapis.com
+www.googleapis.com
+accounts.google.com
+oauth2.googleapis.com
+ssl.gstatic.com
+www.gstatic.com
+fonts.gstatic.com
+
+# Firebase Cloud Messaging (FCM) & Push Notifications
+mtalk.google.com
+alt1-mtalk.google.com
+alt2-mtalk.google.com
+alt3-mtalk.google.com
+alt4-mtalk.google.com
+alt5-mtalk.google.com
+alt6-mtalk.google.com
+alt7-mtalk.google.com
+alt8-mtalk.google.com
+fcm.googleapis.com
+fcmtoken.googleapis.com
+android.apis.google.com
+
+# Network Time Protocol (NTP) & TLS Certificate Verification (OCSP / CRL)
+time.android.com
+time.google.com
+pool.ntp.org
+ocsp.pki.goog
+pki.goog
+ocsp.digicert.com
+crl3.digicert.com
+crl4.digicert.com
+ocsp.sectigo.com
+ocsp.entrust.net
+r3.o.lencr.org
+r10.o.lencr.org
+r11.o.lencr.org
+e5.o.lencr.org
+e6.o.lencr.org
+
+# Indian UPI, NPCI & Government Identity Infrastructure
+npci.org.in
+www.npci.org.in
+upi.npci.org.in
+bhimupi.org.in
+digilocker.gov.in
+api.digilocker.gov.in
+uidai.gov.in
+resident.uidai.gov.in
+maadhaar.uidai.gov.in
+umang.gov.in
+web.umang.gov.in
+parivahan.gov.in
+irctc.co.in
+
+# Banking & Payment Gateway Essentials
+pay.google.com
+wallet.google.com
+payments.google.com
+api.razorpay.com
+checkout.razorpay.com
+api.cashfree.com
+api.payu.in
+secure.payu.in
+mercury-t2.phonepe.com
+api.phonepe.com
+securegw.paytm.in
+accounts.paytm.com
+api.paypal.com
+www.paypal.com
+api.stripe.com
+js.stripe.com
+m.stripe.com
+api.revolut.com
+api.wise.com
+
+# Messaging Push Essentials
+g.whatsapp.net
+v.whatsapp.net
+static.whatsapp.net
+textsecure-service.whispersystems.org
+chat.signal.org
+storage.signal.org
+cdn.signal.org
