@@ -18,6 +18,7 @@ class FirewallApplication : Application() {
     companion object {
         const val CHANNEL_ID_VPN = "leak_cordon_vpn_channel"
         const val CHANNEL_ID_SCREEN_GUARD = "leak_cordon_screen_guard"
+        const val CHANNEL_ID_QUARANTINE = "leak_cordon_quarantine"
 
         @Volatile
         private var cachedRuleBundle: LocalRuleBundle? = null
@@ -41,6 +42,14 @@ class FirewallApplication : Application() {
             return synchronized(this) {
                 cachedRuleEngine ?: RuleEngine(bundle).also { cachedRuleEngine = it }
             }
+        }
+
+        /**
+         * Updates OEM Telemetry blocking on the shared in-memory RuleEngine immediately
+         * without requiring a VPN service restart.
+         */
+        fun setOemTelemetryEnabled(context: Context, enabled: Boolean) {
+            getRuleEngine(context).oemTelemetryEnabled = enabled
         }
     }
 
@@ -80,6 +89,14 @@ class FirewallApplication : Application() {
             description = getString(R.string.screen_guard_channel_desc)
         }
 
-        manager.createNotificationChannels(listOf(vpnChannel, screenGuardChannel))
+        val quarantineChannel = NotificationChannel(
+            CHANNEL_ID_QUARANTINE,
+            getString(R.string.quarantine_channel_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = getString(R.string.quarantine_channel_desc)
+        }
+
+        manager.createNotificationChannels(listOf(vpnChannel, screenGuardChannel, quarantineChannel))
     }
 }

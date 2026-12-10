@@ -7,19 +7,26 @@ data class DomainVerdict(
     val domain: String,
     val blocked: Boolean,
     val blockReason: BlockReason,
-    val matchedRule: String?
+    val matchedRule: String?,
+    val companyName: String? = null,
+    val trackerCategory: String? = null
 )
 
 /**
- * 4-Layer 100% Local Ad & Tracker Matching Engine:
- * - Layer 1: Exact & Parent Subdomain HashSet lookup (<1ms)
+ * 4-Layer 100% Local Ad, Telemetry & Tracker Matching Engine:
+ * - Layer 1: Exact & Parent Subdomain HashSet lookup (<1ms) + OEM Telemetry Set
  * - Layer 2: Regex & Keyword pattern match from ad_patterns.txt (strictly respecting essential_whitelist.txt first)
  * - Layer 3: CNAME Cloaking Unmasker on DNS response CNAME targets
  * - Layer 4: Direct IPv4/IPv6 CIDR & hardcoded ad-server IP blocker
+ * - Attribution: Instant HashMap lookup returning Company Name & Tracker Category
  */
 class RuleEngine(
-    ruleBundle: LocalRuleBundle = LocalRuleBundle()
+    ruleBundle: LocalRuleBundle = LocalRuleBundle(),
+    oemTelemetryEnabledInitial: Boolean = true
 ) {
+
+    @Volatile
+    var oemTelemetryEnabled: Boolean = oemTelemetryEnabledInitial
 
     private val essentialWhitelist: HashSet<String> = HashSet(
         ruleBundle.essentialWhitelist.ifEmpty { FALLBACK_WHITELIST }
@@ -27,6 +34,14 @@ class RuleEngine(
 
     private val blockedHosts: HashSet<String> = HashSet(
         ruleBundle.blockedHosts.ifEmpty { FALLBACK_HOSTS }
+    )
+
+    private val oemTelemetryHosts: HashSet<String> = HashSet(
+        ruleBundle.oemTelemetryHosts.ifEmpty { FALLBACK_OEM_HOSTS }
+    )
+
+    private val trackerCompanies: HashMap<String, TrackerAttribution> = HashMap(
+        ruleBundle.trackerCompanies.ifEmpty { FALLBACK_TRACKER_COMPANIES }
     )
 
     private val phishingHosts: HashSet<String> = HashSet(
@@ -48,20 +63,35 @@ class RuleEngine(
     private val ipv6AdPrefixes: List<String> = FALLBACK_IPV6_AD_PREFIXES
 
     val totalRulesLoaded: Int
-        get() = blockedHosts.size + regexAdPatterns.size + dohLeakDomains.size +
-            cnameCloakRoots.size + cidrAdRanges.size
+        get() = blockedHosts.size + oemTelemetryHosts.size + regexAdPatterns.size +
+            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size
+
+    fun lookupCompanyInfo(domain: String): TrackerAttribution? {
+        if (trackerCompanies.isEmpty()) return null
+        var current = domain.trim().trimEnd('.').lowercase()
+        while (current.isNotEmpty()) {
+            trackerCompanies[current]?.let { return it }
+            val dotIdx = current.indexOf('.')
+            if (dotIdx == -1) break
+            current = current.substring(dotIdx + 1)
+        }
+        return null
+    }
 
     fun evaluateDomain(
         rawDomain: String,
         customRules: List<CustomDomainRuleEntity> = emptyList(),
         strictMode: Boolean = true,
         paymentSafeMode: Boolean = false,
-        screenOffLockdown: Boolean = false
+        screenOffLockdown: Boolean = false,
+        oemTelemetryOverride: Boolean? = null
     ): DomainVerdict {
         val normalized = rawDomain.trim().trimEnd('.').lowercase()
         if (normalized.isEmpty()) {
             return DomainVerdict(normalized, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = null)
         }
+
+        val companyInfo = lookupCompanyInfo(normalized)
 
         // Layer 4 check if domain string is actually an IPv4 or IPv6 literal
         CidrRange.ipv4StringToInt(normalized)?.let { ipInt ->
@@ -71,7 +101,9 @@ class RuleEngine(
                     domain = normalized,
                     blocked = true,
                     blockReason = BlockReason.IP_AD_RANGE,
-                    matchedRule = cidrMatch.cidr
+                    matchedRule = cidrMatch.cidr,
+                    companyName = companyInfo?.company,
+                    trackerCategory = companyInfo?.category ?: "Ad Infrastructure"
                 )
             }
         }
@@ -80,9 +112,23 @@ class RuleEngine(
         val customMatch = findMatchingCustomRule(normalized, customRules)
         if (customMatch != null) {
             return if (customMatch.ruleType == "ALLOW") {
-                DomainVerdict(normalized, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = customMatch.domain)
+                DomainVerdict(
+                    domain = normalized,
+                    blocked = false,
+                    blockReason = BlockReason.ALLOWED,
+                    matchedRule = customMatch.domain,
+                    companyName = companyInfo?.company,
+                    trackerCategory = companyInfo?.category
+                )
             } else {
-                DomainVerdict(normalized, blocked = true, blockReason = BlockReason.CUSTOM_RULE, matchedRule = customMatch.domain)
+                DomainVerdict(
+                    domain = normalized,
+                    blocked = true,
+                    blockReason = BlockReason.CUSTOM_RULE,
+                    matchedRule = customMatch.domain,
+                    companyName = companyInfo?.company,
+                    trackerCategory = companyInfo?.category ?: "Custom Rule"
+                )
             }
         }
 
@@ -97,12 +143,19 @@ class RuleEngine(
             )
         }
 
-        // During 3-minute Payment Safe Mode: pause strict background/regex ad rules
+        // During 3-minute Payment Safe Mode: pause strict background/regex/OEM rules
         // while keeping phishing & malicious blocks strictly active.
         if (paymentSafeMode) {
             val phishMatch = findSuffixMatch(normalized, phishingHosts)
             return if (phishMatch != null) {
-                DomainVerdict(normalized, blocked = true, blockReason = BlockReason.HOST_BLOCK, matchedRule = phishMatch)
+                DomainVerdict(
+                    domain = normalized,
+                    blocked = true,
+                    blockReason = BlockReason.HOST_BLOCK,
+                    matchedRule = phishMatch,
+                    companyName = companyInfo?.company,
+                    trackerCategory = companyInfo?.category ?: "Phishing Threat"
+                )
             } else {
                 DomainVerdict(normalized, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = null)
             }
@@ -115,8 +168,26 @@ class RuleEngine(
                 domain = normalized,
                 blocked = true,
                 blockReason = BlockReason.DOH_LEAK,
-                matchedRule = dohMatch
+                matchedRule = dohMatch,
+                companyName = companyInfo?.company,
+                trackerCategory = companyInfo?.category ?: "Encrypted DNS Bypass"
             )
+        }
+
+        // Dynamic OEM Telemetry toggle (no VPN restart required)
+        val blockOem = oemTelemetryOverride ?: oemTelemetryEnabled
+        if (blockOem) {
+            val oemMatch = findSuffixMatch(normalized, oemTelemetryHosts)
+            if (oemMatch != null) {
+                return DomainVerdict(
+                    domain = normalized,
+                    blocked = true,
+                    blockReason = BlockReason.OEM_TELEMETRY,
+                    matchedRule = oemMatch,
+                    companyName = companyInfo?.company ?: "Device OEM",
+                    trackerCategory = companyInfo?.category ?: "OEM Telemetry"
+                )
+            }
         }
 
         // Layer 1: Exact & Parent Subdomain HashSet Lookup (<1ms)
@@ -126,7 +197,9 @@ class RuleEngine(
                 domain = normalized,
                 blocked = true,
                 blockReason = BlockReason.HOST_BLOCK,
-                matchedRule = hostMatch
+                matchedRule = hostMatch,
+                companyName = companyInfo?.company,
+                trackerCategory = companyInfo?.category
             )
         }
 
@@ -138,7 +211,9 @@ class RuleEngine(
                     domain = normalized,
                     blocked = true,
                     blockReason = BlockReason.REGEX_AD_PATTERN,
-                    matchedRule = regexMatch.pattern
+                    matchedRule = regexMatch.pattern,
+                    companyName = companyInfo?.company,
+                    trackerCategory = companyInfo?.category ?: "Ad / Tracker Pattern"
                 )
             }
 
@@ -147,7 +222,9 @@ class RuleEngine(
                     domain = normalized,
                     blocked = true,
                     blockReason = BlockReason.REGEX_AD_PATTERN,
-                    matchedRule = "screen_off_lockdown"
+                    matchedRule = "screen_off_lockdown",
+                    companyName = companyInfo?.company,
+                    trackerCategory = companyInfo?.category ?: "Background Telemetry"
                 )
             }
         }
@@ -156,14 +233,14 @@ class RuleEngine(
             domain = normalized,
             blocked = false,
             blockReason = BlockReason.ALLOWED,
-            matchedRule = null
+            matchedRule = null,
+            companyName = companyInfo?.company,
+            trackerCategory = companyInfo?.category
         )
     }
 
     /**
      * Layer 3: CNAME Cloaking Unmasker.
-     * Inspects DNS response CNAME targets; if a first-party subdomain aliases to a known tracker,
-     * ad network, or CNAME-cloaking delegation root, blocks and sinkholes immediately.
      */
     fun evaluateCnameTargets(
         queryDomain: String,
@@ -180,6 +257,7 @@ class RuleEngine(
         for (rawTarget in cnameTargets) {
             val target = rawTarget.trim().trimEnd('.').lowercase()
             if (target.isEmpty()) continue
+            val targetCompany = lookupCompanyInfo(target) ?: lookupCompanyInfo(cleanQuery)
 
             val cloakMatch = findSuffixMatch(target, cnameCloakRoots)
             if (cloakMatch != null) {
@@ -187,7 +265,9 @@ class RuleEngine(
                     domain = cleanQuery,
                     blocked = true,
                     blockReason = BlockReason.CNAME_CLOAK,
-                    matchedRule = "$target ($cloakMatch)"
+                    matchedRule = "$target ($cloakMatch)",
+                    companyName = targetCompany?.company,
+                    trackerCategory = targetCompany?.category ?: "CNAME Tracker"
                 )
             }
 
@@ -198,7 +278,9 @@ class RuleEngine(
                         domain = cleanQuery,
                         blocked = true,
                         blockReason = BlockReason.CNAME_CLOAK,
-                        matchedRule = "$target ($hostMatch)"
+                        matchedRule = "$target ($hostMatch)",
+                        companyName = targetCompany?.company,
+                        trackerCategory = targetCompany?.category ?: "CNAME Tracker"
                     )
                 }
                 if (strictMode && regexAdPatterns.any { it.matches(target) }) {
@@ -206,7 +288,9 @@ class RuleEngine(
                         domain = cleanQuery,
                         blocked = true,
                         blockReason = BlockReason.CNAME_CLOAK,
-                        matchedRule = target
+                        matchedRule = target,
+                        companyName = targetCompany?.company,
+                        trackerCategory = targetCompany?.category ?: "CNAME Tracker"
                     )
                 }
             }
@@ -229,13 +313,13 @@ class RuleEngine(
         destPort: Int = 0,
         blockPublicDnsBypass: Boolean = true
     ): DomainVerdict? {
-        // Block unauthorized DoT (port 853) or known public DNS bypass IPs when active
         if (blockPublicDnsBypass && (destPort == 853 || destIpString in PUBLIC_DNS_BYPASS_IPS)) {
             return DomainVerdict(
                 domain = destIpString,
                 blocked = true,
                 blockReason = BlockReason.DOH_LEAK,
-                matchedRule = if (destPort == 853) "port:853/DoT" else "direct_dns_bypass:$destIpString"
+                matchedRule = if (destPort == 853) "port:853/DoT" else "direct_dns_bypass:$destIpString",
+                trackerCategory = "Encrypted DNS Bypass"
             )
         }
 
@@ -246,7 +330,8 @@ class RuleEngine(
                 domain = destIpString,
                 blocked = true,
                 blockReason = BlockReason.IP_AD_RANGE,
-                matchedRule = matched.cidr
+                matchedRule = matched.cidr,
+                trackerCategory = "Ad Server IP Range"
             )
         }
 
@@ -257,7 +342,8 @@ class RuleEngine(
                 domain = destIpString,
                 blocked = true,
                 blockReason = BlockReason.IP_AD_RANGE,
-                matchedRule = matchedPrefix
+                matchedRule = matchedPrefix,
+                trackerCategory = "Ad Server IPv6 Range"
             )
         }
 
@@ -337,6 +423,21 @@ class RuleEngine(
             "ads.pubmatic.com", "criteo.com", "app.adjust.com", "app.appsflyer.com", "api.fpjs.io"
         )
 
+        private val FALLBACK_OEM_HOSTS = setOf(
+            "tracking.miui.com", "data.mistat.xiaomi.com", "samsungads.com",
+            "smetrics.samsung.com", "adx.ads.oppomobile.com", "open.oneplus.net", "iot-eu-logser.realme.com"
+        )
+
+        private val FALLBACK_TRACKER_COMPANIES = mapOf(
+            "app-measurement.com" to TrackerAttribution("Google Analytics", "Analytics"),
+            "doubleclick.net" to TrackerAttribution("Google DoubleClick", "Ad Network"),
+            "graph.facebook.com" to TrackerAttribution("Meta", "Fingerprinting"),
+            "ads.applovin.com" to TrackerAttribution("AppLovin", "Ad Network"),
+            "log.byteoversea.com" to TrackerAttribution("ByteDance", "Telemetry"),
+            "tracking.miui.com" to TrackerAttribution("Xiaomi MIUI", "OEM Telemetry"),
+            "samsungads.com" to TrackerAttribution("Samsung", "OEM Telemetry")
+        )
+
         private val FALLBACK_DOH_DOMAINS = setOf(
             "dns.google", "cloudflare-dns.com", "dns.quad9.net", "dns.adguard-dns.com", "dns.nextdns.io"
         )
@@ -351,8 +452,8 @@ class RuleEngine(
         )
 
         private val FALLBACK_IPV6_AD_PREFIXES = listOf(
-            "2606:2800:220:1:", // sinkhole test prefix
-            "2001:db8:ad:"      // documentation/test ad IPv6 prefix
+            "2606:2800:220:1:",
+            "2001:db8:ad:"
         )
     }
 }

@@ -7,10 +7,20 @@ import android.net.VpnService
 import android.os.Build
 import com.example.data.AppRuleEntity
 import com.example.data.prefs.FirewallSettings
+import com.example.data.prefs.ProtectionMode
+
+enum class NetworkTransportType {
+    WIFI,
+    MOBILE,
+    PUBLIC_WIFI,
+    OTHER
+}
 
 data class TunnelAppPolicy(
     val disallowedPackages: Set<String>,
     val internetBlockedPackages: Set<String>,
+    val quarantinedPackages: Set<String> = emptySet(),
+    val networkPolicyBlockedPackages: Set<String> = emptySet(),
     val adBlockDisabledPackages: Set<String>
 )
 
@@ -85,7 +95,11 @@ object BankingBypassManager {
                     appName = label,
                     isBypassedForBanking = isBanking,
                     isInternetBlocked = false,
-                    isAdBlockEnabled = !isBanking
+                    isAdBlockEnabled = !isBanking,
+                    allowWifi = true,
+                    allowMobileData = true,
+                    blockWhenScreenOff = false,
+                    isQuarantined = false
                 )
             }
             .sortedWith(
@@ -99,20 +113,47 @@ object BankingBypassManager {
         selfPackage: String,
         appRules: List<AppRuleEntity>,
         allowlistPackages: Set<String>,
-        settings: FirewallSettings
+        settings: FirewallSettings,
+        networkType: NetworkTransportType = NetworkTransportType.WIFI,
+        isScreenOff: Boolean = false
     ): TunnelAppPolicy {
         val disallowed = mutableSetOf(selfPackage)
         val internetBlocked = mutableSetOf<String>()
+        val quarantined = mutableSetOf<String>()
+        val networkPolicyBlocked = mutableSetOf<String>()
         val adBlockDisabled = mutableSetOf<String>()
 
         val bypassEnabled = settings.bankingAutoBypass || settings.isPaymentSafeModeCurrentlyActive()
+        val strictLockdownScreenOff = isScreenOff &&
+            (settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN || settings.screenOffLockdownEnabled)
 
         appRules.forEach { rule ->
-            if (rule.isInternetBlocked) {
-                internetBlocked.add(rule.packageName)
-            } else if (rule.isBypassedForBanking && bypassEnabled) {
-                disallowed.add(rule.packageName)
+            val blockedByWifi = (networkType == NetworkTransportType.WIFI || networkType == NetworkTransportType.PUBLIC_WIFI) && !rule.allowWifi
+            val blockedByMobile = networkType == NetworkTransportType.MOBILE && !rule.allowMobileData
+            val blockedByScreenOff = isScreenOff && rule.blockWhenScreenOff
+
+            when {
+                rule.isQuarantined -> {
+                    quarantined.add(rule.packageName)
+                    internetBlocked.add(rule.packageName)
+                }
+                rule.isInternetBlocked -> {
+                    internetBlocked.add(rule.packageName)
+                }
+                rule.isBypassedForBanking && bypassEnabled -> {
+                    // Banking/UPI apps always bypass cleanly and remain unaffected across network & mode transitions.
+                    disallowed.add(rule.packageName)
+                }
+                blockedByWifi || blockedByMobile || blockedByScreenOff -> {
+                    networkPolicyBlocked.add(rule.packageName)
+                    internetBlocked.add(rule.packageName)
+                }
+                strictLockdownScreenOff && settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN -> {
+                    networkPolicyBlocked.add(rule.packageName)
+                    internetBlocked.add(rule.packageName)
+                }
             }
+
             if (!rule.isAdBlockEnabled) {
                 adBlockDisabled.add(rule.packageName)
             }
@@ -129,6 +170,8 @@ object BankingBypassManager {
         return TunnelAppPolicy(
             disallowedPackages = disallowed,
             internetBlockedPackages = internetBlocked,
+            quarantinedPackages = quarantined,
+            networkPolicyBlockedPackages = networkPolicyBlocked,
             adBlockDisabledPackages = adBlockDisabled
         )
     }

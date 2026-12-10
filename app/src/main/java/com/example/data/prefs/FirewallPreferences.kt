@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -14,6 +15,17 @@ import kotlinx.coroutines.flow.map
 private val Context.firewallDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "leak_cordon_prefs"
 )
+
+enum class ProtectionMode(val label: String) {
+    BALANCED("Balanced"),
+    STRICT_LOCKDOWN("Strict Lockdown"),
+    PUBLIC_WIFI_GUARD("Public Wi-Fi Guard");
+
+    companion object {
+        fun fromStored(raw: String?): ProtectionMode =
+            entries.firstOrNull { it.name == raw } ?: BALANCED
+    }
+}
 
 data class FirewallSettings(
     val vpnDesiredEnabled: Boolean = false,
@@ -25,6 +37,9 @@ data class FirewallSettings(
     val screenOffLockdownEnabled: Boolean = true,
     val blockDoHBypassEnabled: Boolean = true,
     val startOnBoot: Boolean = true,
+    val oemTelemetryBlockingEnabled: Boolean = true,
+    val protectionMode: ProtectionMode = ProtectionMode.BALANCED,
+    val currentNetworkTransport: String = "WIFI",
     val packetsInspectedTotal: Long = 0L,
     val sessionBlockedCount: Long = 0L
 ) {
@@ -46,6 +61,9 @@ class FirewallPreferences(private val context: Context) {
         val SCREEN_OFF_LOCKDOWN = booleanPreferencesKey("screen_off_lockdown")
         val BLOCK_DOH_BYPASS = booleanPreferencesKey("block_doh_bypass")
         val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
+        val OEM_TELEMETRY_BLOCKING = booleanPreferencesKey("oem_telemetry_blocking")
+        val PROTECTION_MODE = stringPreferencesKey("protection_mode")
+        val CURRENT_NETWORK_TRANSPORT = stringPreferencesKey("current_network_transport")
         val PACKETS_INSPECTED_TOTAL = longPreferencesKey("packets_inspected_total")
         val SESSION_BLOCKED_COUNT = longPreferencesKey("session_blocked_count")
     }
@@ -61,6 +79,9 @@ class FirewallPreferences(private val context: Context) {
             screenOffLockdownEnabled = prefs[Keys.SCREEN_OFF_LOCKDOWN] ?: true,
             blockDoHBypassEnabled = prefs[Keys.BLOCK_DOH_BYPASS] ?: true,
             startOnBoot = prefs[Keys.START_ON_BOOT] ?: true,
+            oemTelemetryBlockingEnabled = prefs[Keys.OEM_TELEMETRY_BLOCKING] ?: true,
+            protectionMode = ProtectionMode.fromStored(prefs[Keys.PROTECTION_MODE]),
+            currentNetworkTransport = prefs[Keys.CURRENT_NETWORK_TRANSPORT] ?: "WIFI",
             packetsInspectedTotal = prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L,
             sessionBlockedCount = prefs[Keys.SESSION_BLOCKED_COUNT] ?: 0L
         )
@@ -106,6 +127,18 @@ class FirewallPreferences(private val context: Context) {
 
     suspend fun setStartOnBoot(enabled: Boolean) {
         context.firewallDataStore.edit { it[Keys.START_ON_BOOT] = enabled }
+    }
+
+    suspend fun setOemTelemetryBlockingEnabled(enabled: Boolean) {
+        context.firewallDataStore.edit { it[Keys.OEM_TELEMETRY_BLOCKING] = enabled }
+    }
+
+    suspend fun setProtectionMode(mode: ProtectionMode) {
+        context.firewallDataStore.edit { it[Keys.PROTECTION_MODE] = mode.name }
+    }
+
+    suspend fun setCurrentNetworkTransport(transport: String) {
+        context.firewallDataStore.edit { it[Keys.CURRENT_NETWORK_TRANSPORT] = transport }
     }
 
     suspend fun incrementTrafficCounters(blocked: Boolean) {

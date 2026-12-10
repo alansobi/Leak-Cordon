@@ -12,11 +12,13 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.net.wifi.WifiInfo
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
-import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.FirewallApplication
@@ -26,11 +28,14 @@ import com.example.data.AppRuleEntity
 import com.example.data.BlockReason
 import com.example.data.CustomDomainRuleEntity
 import com.example.data.prefs.FirewallSettings
+import com.example.data.prefs.ProtectionMode
 import com.example.data.repository.LeakCordonRepository
 import com.example.engine.BankingBypassManager
 import com.example.engine.DnsPacketParser
+import com.example.engine.NetworkTransportType
 import com.example.engine.RuleEngine
 import com.example.engine.ScreenGuardDetector
+import com.example.engine.SocketUidResolver
 import com.example.engine.TunnelAppPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,11 +44,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 class LocalFirewallVpnService : VpnService() {
 
@@ -61,27 +68,65 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tunnelMutex = Mutex()
     private var tunInterface: ParcelFileDescriptor? = null
     private var packetLoopJob: Job? = null
     private var safeModeTimerJob: Job? = null
+    private var settingsObserverJob: Job? = null
 
     private lateinit var repository: LeakCordonRepository
     private lateinit var screenGuardDetector: ScreenGuardDetector
+    private lateinit var socketUidResolver: SocketUidResolver
+    private lateinit var sharedRuleEngine: RuleEngine
 
     private val isScreenOff = AtomicBoolean(false)
+    private val currentNetworkTransport = AtomicReference(NetworkTransportType.WIFI)
     private val liveBlockedCounter = AtomicLong(0L)
     private val lastNotificationUpdateMs = AtomicLong(0L)
+
+    @Volatile
+    private var liveSettings: FirewallSettings = FirewallSettings()
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    isScreenOff.set(true)
-                    refreshNotification(force = true)
+                    val changed = !isScreenOff.getAndSet(true)
+                    if (changed) {
+                        onDynamicEnvironmentChanged(rebuildTunnel = true)
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    isScreenOff.set(false)
-                    refreshNotification(force = true)
+                    val changed = isScreenOff.getAndSet(false)
+                    if (changed) {
+                        onDynamicEnvironmentChanged(rebuildTunnel = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val detected = classifyNetwork(networkCapabilities)
+            val previous = currentNetworkTransport.getAndSet(detected)
+            if (previous != detected) {
+                serviceScope.launch {
+                    repository.preferences.setCurrentNetworkTransport(detected.name)
+                    onDynamicEnvironmentChanged(rebuildTunnel = true)
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val activeCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            val detected = if (activeCaps != null) classifyNetwork(activeCaps) else NetworkTransportType.OTHER
+            val previous = currentNetworkTransport.getAndSet(detected)
+            if (previous != detected) {
+                serviceScope.launch {
+                    repository.preferences.setCurrentNetworkTransport(detected.name)
+                    onDynamicEnvironmentChanged(rebuildTunnel = true)
                 }
             }
         }
@@ -91,10 +136,18 @@ class LocalFirewallVpnService : VpnService() {
         super.onCreate()
         repository = LeakCordonRepository(applicationContext)
         screenGuardDetector = ScreenGuardDetector(applicationContext)
+        socketUidResolver = SocketUidResolver(applicationContext)
+        sharedRuleEngine = FirewallApplication.getRuleEngine(applicationContext)
         ensureNotificationChannel()
 
         val pm = getSystemService(PowerManager::class.java)
         isScreenOff.set(pm?.isInteractive == false)
+
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val initialCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val initialTransport = if (initialCaps != null) classifyNetwork(initialCaps) else NetworkTransportType.WIFI
+        currentNetworkTransport.set(initialTransport)
+        runCatching { cm?.registerDefaultNetworkCallback(networkCallback) }
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -107,6 +160,15 @@ class LocalFirewallVpnService : VpnService() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         screenGuardDetector.startMonitoring()
+
+        settingsObserverJob = serviceScope.launch {
+            repository.settingsFlow.collect { latest ->
+                liveSettings = latest
+                // Instant dynamic toggle without restarting the VPN tunnel:
+                sharedRuleEngine.oemTelemetryEnabled =
+                    latest.oemTelemetryBlockingEnabled || latest.protectionMode == ProtectionMode.STRICT_LOCKDOWN
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -124,6 +186,7 @@ class LocalFirewallVpnService : VpnService() {
             ACTION_RELOAD -> {
                 serviceScope.launch {
                     val settings = repository.preferences.getSnapshot()
+                    liveSettings = settings
                     if (settings.vpnCurrentlyRunning || settings.vpnDesiredEnabled) {
                         restartTunnel(settings)
                     }
@@ -134,8 +197,10 @@ class LocalFirewallVpnService : VpnService() {
             else -> {
                 serviceScope.launch {
                     val settings = repository.preferences.getSnapshot()
+                    liveSettings = settings
                     startForegroundWithType(settings)
                     repository.preferences.setVpnDesiredEnabled(true)
+                    repository.preferences.setCurrentNetworkTransport(currentNetworkTransport.get().name)
                     restartTunnel(settings)
                 }
                 return START_STICKY
@@ -154,8 +219,11 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        settingsObserverJob?.cancel()
         safeModeTimerJob?.cancel()
         packetLoopJob?.cancel()
+        val cm = getSystemService(ConnectivityManager::class.java)
+        runCatching { cm?.unregisterNetworkCallback(networkCallback) }
         runCatching { unregisterReceiver(screenStateReceiver) }
         runCatching { screenGuardDetector.stopMonitoring() }
         runCatching { tunInterface?.close() }
@@ -164,11 +232,46 @@ class LocalFirewallVpnService : VpnService() {
         super.onDestroy()
     }
 
+    private fun onDynamicEnvironmentChanged(rebuildTunnel: Boolean) {
+        refreshNotification(force = true)
+        if (!rebuildTunnel) return
+        serviceScope.launch {
+            val settings = repository.preferences.getSnapshot()
+            liveSettings = settings
+            if (settings.vpnCurrentlyRunning || settings.vpnDesiredEnabled) {
+                restartTunnel(settings)
+            }
+        }
+    }
+
+    private fun classifyNetwork(caps: NetworkCapabilities): NetworkTransportType {
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                val isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+                val isOpenSecurity = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val wifiInfo = caps.transportInfo as? WifiInfo
+                    val sec = wifiInfo?.currentSecurityType
+                    sec == WifiInfo.SECURITY_TYPE_OPEN || sec == WifiInfo.SECURITY_TYPE_WEP
+                } else {
+                    false
+                }
+                if (isCaptivePortal || isOpenSecurity) {
+                    NetworkTransportType.PUBLIC_WIFI
+                } else {
+                    NetworkTransportType.WIFI
+                }
+            }
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkTransportType.MOBILE
+            else -> NetworkTransportType.OTHER
+        }
+    }
+
     private fun startForegroundWithType(settings: FirewallSettings) {
         val notification = buildNotification(
-            paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive(),
+            settings = settings,
             blockedCount = liveBlockedCounter.get(),
-            screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get()
+            screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get(),
+            networkType = currentNetworkTransport.get()
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -181,22 +284,27 @@ class LocalFirewallVpnService : VpnService() {
         }
     }
 
-    private suspend fun restartTunnel(settings: FirewallSettings) {
+    private suspend fun restartTunnel(settings: FirewallSettings) = tunnelMutex.withLock {
         stopTunnelInternal()
         schedulePaymentSafeModeAutoRestore(settings)
         startForegroundWithType(settings)
 
         val ruleBundle = repository.getLocalRuleBundle()
-        val ruleEngine = RuleEngine(ruleBundle)
+        sharedRuleEngine.oemTelemetryEnabled =
+            settings.oemTelemetryBlockingEnabled || settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN
+
         val appRules = repository.getAllAppRulesOnce()
         val appRuleMap = appRules.associateBy { it.packageName }
         val customRules = repository.getCustomDomainRulesOnce()
+        val networkType = currentNetworkTransport.get()
 
         val policy = BankingBypassManager.buildTunnelPolicy(
             selfPackage = packageName,
             appRules = appRules,
             allowlistPackages = ruleBundle.bankingPackages,
-            settings = settings
+            settings = settings,
+            networkType = networkType,
+            isScreenOff = isScreenOff.get()
         )
 
         val hasInternetPermission = ContextCompat.checkSelfPermission(
@@ -214,11 +322,9 @@ class LocalFirewallVpnService : VpnService() {
             .setBlocking(true)
 
         if (hasInternetPermission) {
-            // Full dual-stack DNS/IP interception when upstream forwarding socket permission is present
             builder.addRoute("0.0.0.0", 0)
             builder.addRoute("::", 0)
         } else {
-            // Zero-INTERNET offline architecture: intercept local DNS sinkhole + hardcoded ad CIDR ranges + public DNS bypass IPs
             builder.addRoute(VIRTUAL_DNS_V4, 32)
             builder.addRoute(VIRTUAL_DNS_V6, 128)
             ruleBundle.cidrAdRanges.forEach { cidr ->
@@ -245,7 +351,7 @@ class LocalFirewallVpnService : VpnService() {
             repository.preferences.setVpnRunning(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-            return
+            return@withLock
         }
 
         tunInterface = pfd
@@ -255,11 +361,11 @@ class LocalFirewallVpnService : VpnService() {
             runPacketInspectionLoop(
                 pfd = pfd,
                 hasInternetPermission = hasInternetPermission,
-                ruleEngine = ruleEngine,
+                ruleEngine = sharedRuleEngine,
                 appRuleMap = appRuleMap,
                 policy = policy,
                 customRules = customRules,
-                settings = settings
+                networkType = networkType
             )
         }
     }
@@ -286,7 +392,7 @@ class LocalFirewallVpnService : VpnService() {
         }
     }
 
-    private suspend fun stopTunnel() {
+    private suspend fun stopTunnel() = tunnelMutex.withLock {
         stopTunnelInternal()
         liveBlockedCounter.set(0L)
         repository.preferences.setVpnRunning(false)
@@ -306,7 +412,7 @@ class LocalFirewallVpnService : VpnService() {
         appRuleMap: Map<String, AppRuleEntity>,
         policy: TunnelAppPolicy,
         customRules: List<CustomDomainRuleEntity>,
-        settings: FirewallSettings
+        networkType: NetworkTransportType
     ) {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
@@ -320,21 +426,54 @@ class LocalFirewallVpnService : VpnService() {
             if (length == 0) continue
 
             val ipHeader = DnsPacketParser.extractIpHeader(buffer, length) ?: continue
-            val ownerPkg = resolveOwnerPackage(
-                cm = cm,
+            val owner = socketUidResolver.resolveOwner(
                 srcIp = ipHeader.sourceIp,
                 srcPort = ipHeader.sourcePort,
                 dstIp = ipHeader.destIp,
                 dstPort = ipHeader.destPort,
-                protocol = ipHeader.protocol
+                protocol = ipHeader.protocol,
+                appRuleMap = appRuleMap
             )
-            val appLabel = appRuleMap[ownerPkg]?.appName ?: resolveAppLabel(ownerPkg)
+            val ownerPkg = owner.packageName
+            val appLabel = owner.appName
+
+            val settings = liveSettings
+            val isQuarantined = ownerPkg in policy.quarantinedPackages
+            val isNetworkPolicyBlocked = ownerPkg in policy.networkPolicyBlockedPackages
             val isAppInternetBlocked = ownerPkg in policy.internetBlockedPackages
             val isAppAdBlockEnabled = ownerPkg !in policy.adBlockDisabledPackages
+            val isBankingDisallowed = ownerPkg in policy.disallowedPackages
             val paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive()
-            val screenLockdown = settings.screenOffLockdownEnabled && isScreenOff.get()
+            val strictModeEffective = settings.strictTrackerBlocking ||
+                settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
+                settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD
+            val screenLockdown = isScreenOff.get() &&
+                (settings.screenOffLockdownEnabled || settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN)
+            val publicWifiCleartextDrop = !isBankingDisallowed &&
+                !paymentSafeMode &&
+                (settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD ||
+                    networkType == NetworkTransportType.PUBLIC_WIFI) &&
+                ipHeader.protocol == DnsPacketParser.PROTO_TCP &&
+                ipHeader.destPort == 80
 
-            // 1. Check Layer 4 (Direct IP / DoT port 853 / Public DNS bypass) first
+            // 0. Public Wi-Fi Guard: drop unencrypted HTTP (port 80) cleartext flows cleanly
+            if (publicWifiCleartextDrop) {
+                DnsPacketParser.buildTcpRstResponse(ipHeader)?.let { rst ->
+                    runCatching { output.write(rst) }
+                }
+                recordAndNotify(
+                    appName = appLabel,
+                    packageName = ownerPkg,
+                    domain = ipHeader.destIpString,
+                    queryType = "HTTP:80",
+                    isBlocked = true,
+                    blockReason = BlockReason.NETWORK_POLICY,
+                    trackerCategory = "Cleartext HTTP Dropped"
+                )
+                continue
+            }
+
+            // 1. Check Per-App Quarantine / Network Policy / Firewall + Layer 4 Direct IP / DoT
             val ipVerdict = ruleEngine.evaluateDestinationIp(
                 destIpBytes = ipHeader.destIp,
                 destIpString = ipHeader.destIpString,
@@ -343,7 +482,12 @@ class LocalFirewallVpnService : VpnService() {
             )
 
             if (isAppInternetBlocked || (isAppAdBlockEnabled && ipVerdict != null)) {
-                val reason = if (isAppInternetBlocked) BlockReason.APP_FIREWALL else ipVerdict!!.blockReason
+                val reason = when {
+                    isQuarantined -> BlockReason.QUARANTINE
+                    isNetworkPolicyBlocked -> BlockReason.NETWORK_POLICY
+                    isAppInternetBlocked -> BlockReason.APP_FIREWALL
+                    else -> ipVerdict!!.blockReason
+                }
                 if (ipHeader.protocol == DnsPacketParser.PROTO_TCP) {
                     DnsPacketParser.buildTcpRstResponse(ipHeader)?.let { rst ->
                         runCatching { output.write(rst) }
@@ -355,7 +499,9 @@ class LocalFirewallVpnService : VpnService() {
                     domain = ipHeader.destIpString,
                     queryType = if (ipHeader.destPort == 853) "DoT" else "RAW_IP",
                     isBlocked = true,
-                    blockReason = reason
+                    blockReason = reason,
+                    companyName = ipVerdict?.companyName,
+                    trackerCategory = ipVerdict?.trackerCategory
                 )
                 continue
             }
@@ -366,7 +512,7 @@ class LocalFirewallVpnService : VpnService() {
                 val domainVerdict = ruleEngine.evaluateDomain(
                     rawDomain = parsedDns.domain,
                     customRules = customRules,
-                    strictMode = settings.strictTrackerBlocking,
+                    strictMode = strictModeEffective,
                     paymentSafeMode = paymentSafeMode,
                     screenOffLockdown = screenLockdown
                 )
@@ -380,12 +526,14 @@ class LocalFirewallVpnService : VpnService() {
                         domain = domainVerdict.domain,
                         queryType = parsedDns.qTypeName,
                         isBlocked = true,
-                        blockReason = domainVerdict.blockReason
+                        blockReason = domainVerdict.blockReason,
+                        companyName = domainVerdict.companyName,
+                        trackerCategory = domainVerdict.trackerCategory
                     )
                     continue
                 }
 
-                // Allowed query: forward upstream when INTERNET permission is available and inspect CNAMEs
+                // Forward upstream when INTERNET permission is available and inspect CNAMEs
                 if (hasInternetPermission && !parsedDns.isTcp) {
                     val upstreamReply = DnsPacketParser.forwardDnsQueryWithFallback(
                         dnsQueryPayload = parsedDns.rawDnsPayload,
@@ -398,7 +546,7 @@ class LocalFirewallVpnService : VpnService() {
                             queryDomain = parsedDns.domain,
                             cnameTargets = cnames,
                             customRules = customRules,
-                            strictMode = settings.strictTrackerBlocking,
+                            strictMode = strictModeEffective,
                             paymentSafeMode = paymentSafeMode
                         )
                         if (isAppAdBlockEnabled && cnameVerdict.blocked) {
@@ -410,7 +558,9 @@ class LocalFirewallVpnService : VpnService() {
                                 domain = cnameVerdict.domain,
                                 queryType = parsedDns.qTypeName,
                                 isBlocked = true,
-                                blockReason = BlockReason.CNAME_CLOAK
+                                blockReason = BlockReason.CNAME_CLOAK,
+                                companyName = cnameVerdict.companyName,
+                                trackerCategory = cnameVerdict.trackerCategory
                             )
                         } else {
                             val replyPacket = DnsPacketParser.wrapDnsPayloadInUdpIp(parsedDns, upstreamReply)
@@ -421,7 +571,9 @@ class LocalFirewallVpnService : VpnService() {
                                 domain = domainVerdict.domain,
                                 queryType = parsedDns.qTypeName,
                                 isBlocked = false,
-                                blockReason = domainVerdict.blockReason
+                                blockReason = domainVerdict.blockReason,
+                                companyName = domainVerdict.companyName,
+                                trackerCategory = domainVerdict.trackerCategory
                             )
                         }
                         continue
@@ -437,7 +589,9 @@ class LocalFirewallVpnService : VpnService() {
                     domain = domainVerdict.domain,
                     queryType = parsedDns.qTypeName,
                     isBlocked = domainVerdict.blocked,
-                    blockReason = domainVerdict.blockReason
+                    blockReason = domainVerdict.blockReason,
+                    companyName = domainVerdict.companyName,
+                    trackerCategory = domainVerdict.trackerCategory
                 )
             }
         }
@@ -449,7 +603,9 @@ class LocalFirewallVpnService : VpnService() {
         domain: String,
         queryType: String,
         isBlocked: Boolean,
-        blockReason: BlockReason
+        blockReason: BlockReason,
+        companyName: String? = null,
+        trackerCategory: String? = null
     ) {
         if (isBlocked) {
             liveBlockedCounter.incrementAndGet()
@@ -461,7 +617,9 @@ class LocalFirewallVpnService : VpnService() {
             domain = domain,
             queryType = queryType,
             isBlocked = isBlocked,
-            blockReason = blockReason
+            blockReason = blockReason,
+            companyName = companyName,
+            trackerCategory = trackerCategory
         )
     }
 
@@ -475,9 +633,10 @@ class LocalFirewallVpnService : VpnService() {
             val settings = repository.preferences.getSnapshot()
             val manager = getSystemService(NotificationManager::class.java) ?: return@launch
             val notification = buildNotification(
-                paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive(),
+                settings = settings,
                 blockedCount = liveBlockedCounter.get(),
-                screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get()
+                screenOffLockdown = settings.screenOffLockdownEnabled && isScreenOff.get(),
+                networkType = currentNetworkTransport.get()
             )
             runCatching { manager.notify(NOTIFICATION_ID, notification) }
         }
@@ -490,39 +649,6 @@ class LocalFirewallVpnService : VpnService() {
             val props = cm.getLinkProperties(active) ?: return emptyList()
             props.dnsServers.mapNotNull { it.hostAddress }
         }.getOrDefault(emptyList())
-    }
-
-    private fun resolveOwnerPackage(
-        cm: ConnectivityManager?,
-        srcIp: ByteArray,
-        srcPort: Int,
-        dstIp: ByteArray,
-        dstPort: Int,
-        protocol: Int
-    ): String {
-        if (cm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "system"
-        return runCatching {
-            val srcAddr = java.net.InetAddress.getByAddress(srcIp)
-            val dstAddr = java.net.InetAddress.getByAddress(dstIp)
-            val uid = cm.getConnectionOwnerUid(
-                protocol,
-                InetSocketAddress(srcAddr, srcPort),
-                InetSocketAddress(dstAddr, dstPort)
-            )
-            if (uid > 0) {
-                packageManager.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid"
-            } else {
-                "system"
-            }
-        }.getOrDefault("system")
-    }
-
-    private fun resolveAppLabel(packageName: String): String {
-        if (packageName == "system" || packageName.startsWith("uid:")) return "Android System"
-        return runCatching {
-            val appInfo = packageManager.getApplicationInfo(packageName, 0)
-            packageManager.getApplicationLabel(appInfo).toString()
-        }.getOrDefault(packageName)
     }
 
     private fun ensureNotificationChannel() {
@@ -539,9 +665,10 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private fun buildNotification(
-        paymentSafeMode: Boolean,
+        settings: FirewallSettings,
         blockedCount: Long,
-        screenOffLockdown: Boolean
+        screenOffLockdown: Boolean,
+        networkType: NetworkTransportType
     ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
@@ -560,9 +687,12 @@ class LocalFirewallVpnService : VpnService() {
         )
 
         val statusMode = when {
-            paymentSafeMode -> "Payment Safe Mode (3m)"
-            screenOffLockdown -> "Strict Screen-Off Lockdown"
-            else -> "4-Layer Ad & Tracker Cordon"
+            settings.isPaymentSafeModeCurrentlyActive() -> "Payment Safe Mode (3m)"
+            settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD ||
+                networkType == NetworkTransportType.PUBLIC_WIFI -> "Public Wi-Fi Guard"
+            settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
+                screenOffLockdown -> "Strict Lockdown"
+            else -> "Balanced Cordon · ${networkType.name}"
         }
 
         val bodyText = "$statusMode · $blockedCount ads & trackers blocked locally"

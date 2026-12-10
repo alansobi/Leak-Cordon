@@ -118,14 +118,17 @@ class LeakCordonRepository(
         domain: String,
         queryType: String,
         isBlocked: Boolean,
-        blockReason: BlockReason
+        blockReason: BlockReason,
+        companyName: String? = null,
+        trackerCategory: String? = null
     ) = withContext(Dispatchers.IO) {
-        val attribution = getLocalRuleBundle().lookupAttribution(domain)
+        val attribution = createRuleEngine().lookupCompanyInfo(domain)
         val fallbackCategory = when (blockReason) {
             BlockReason.OEM_TELEMETRY -> "OEM Telemetry"
             BlockReason.CNAME_CLOAK -> "CNAME Tracker"
             BlockReason.DOH_LEAK -> "Encrypted DNS Bypass"
             BlockReason.QUARANTINE -> "Quarantined App"
+            BlockReason.NETWORK_POLICY -> "Network / Mode Policy"
             else -> attribution?.category
         }
         dao.insertTrafficLogWithRollingCleanup(
@@ -136,8 +139,8 @@ class LeakCordonRepository(
                 queryType = queryType,
                 isBlocked = isBlocked,
                 blockReason = blockReason.name,
-                companyName = attribution?.company,
-                trackerCategory = attribution?.category ?: fallbackCategory
+                companyName = companyName ?: attribution?.company,
+                trackerCategory = trackerCategory ?: attribution?.category ?: fallbackCategory
             )
         )
         if (isBlocked && packageName != "system") {

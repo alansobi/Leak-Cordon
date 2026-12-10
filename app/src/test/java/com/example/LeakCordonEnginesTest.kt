@@ -145,6 +145,22 @@ class LeakCordonEnginesTest {
         )
         assertTrue(customWildcardBlocked.blocked)
         assertEquals(BlockReason.CUSTOM_RULE, customWildcardBlocked.blockReason)
+
+        // Company info attribution lookup (exact + parent subdomain)
+        val companyInfo = engine.lookupCompanyInfo("edge.graph.facebook.com")
+        assertNotNull(companyInfo)
+        assertEquals("Meta", companyInfo!!.company)
+        assertEquals("Fingerprinting", companyInfo.category)
+
+        // Dynamic OEM Telemetry ON/OFF without recreating RuleEngine
+        engine.oemTelemetryEnabled = true
+        val oemBlocked = engine.evaluateDomain("tracking.miui.com")
+        assertTrue(oemBlocked.blocked)
+        assertEquals(BlockReason.OEM_TELEMETRY, oemBlocked.blockReason)
+
+        engine.oemTelemetryEnabled = false
+        val oemAllowed = engine.evaluateDomain("tracking.miui.com")
+        assertFalse(oemAllowed.blocked)
     }
 
     @Test
@@ -155,22 +171,42 @@ class LeakCordonEnginesTest {
     }
 
     @Test
-    fun `banking bypass manager builds accurate tunnel exclusion policy`() {
+    fun `banking bypass manager builds accurate tunnel exclusion and dynamic network policy`() {
         val rules = listOf(
             AppRuleEntity("com.phonepe.app", "PhonePe", isBypassedForBanking = true, isInternetBlocked = false, isAdBlockEnabled = false),
-            AppRuleEntity("com.noisy.game", "Noisy Game", isBypassedForBanking = false, isInternetBlocked = true, isAdBlockEnabled = true)
+            AppRuleEntity("com.noisy.game", "Noisy Game", isBypassedForBanking = false, isInternetBlocked = true, isAdBlockEnabled = true),
+            AppRuleEntity("com.wifi.only", "WifiOnly", allowWifi = true, allowMobileData = false),
+            AppRuleEntity("com.sleep.block", "SleepBlock", blockWhenScreenOff = true),
+            AppRuleEntity("com.fresh.install", "FreshApp", allowWifi = false, allowMobileData = false, isQuarantined = true)
         )
-        val policy = BankingBypassManager.buildTunnelPolicy(
+        val wifiPolicy = BankingBypassManager.buildTunnelPolicy(
             selfPackage = "com.leakcordon.firewall",
             appRules = rules,
             allowlistPackages = setOf("com.digilocker.android"),
-            settings = FirewallSettings(bankingAutoBypass = true)
+            settings = FirewallSettings(bankingAutoBypass = true),
+            networkType = com.example.engine.NetworkTransportType.WIFI,
+            isScreenOff = false
         )
-        assertTrue("com.phonepe.app" in policy.disallowedPackages)
-        assertTrue("com.digilocker.android" in policy.disallowedPackages)
-        assertTrue("com.leakcordon.firewall" in policy.disallowedPackages)
-        assertTrue("com.noisy.game" in policy.internetBlockedPackages)
-        assertTrue("com.phonepe.app" in policy.adBlockDisabledPackages)
+        assertTrue("com.phonepe.app" in wifiPolicy.disallowedPackages)
+        assertTrue("com.digilocker.android" in wifiPolicy.disallowedPackages)
+        assertTrue("com.leakcordon.firewall" in wifiPolicy.disallowedPackages)
+        assertTrue("com.noisy.game" in wifiPolicy.internetBlockedPackages)
+        assertTrue("com.fresh.install" in wifiPolicy.quarantinedPackages)
+        assertFalse("com.wifi.only" in wifiPolicy.internetBlockedPackages)
+
+        val mobileScreenOffPolicy = BankingBypassManager.buildTunnelPolicy(
+            selfPackage = "com.leakcordon.firewall",
+            appRules = rules,
+            allowlistPackages = setOf("com.digilocker.android"),
+            settings = FirewallSettings(bankingAutoBypass = true),
+            networkType = com.example.engine.NetworkTransportType.MOBILE,
+            isScreenOff = true
+        )
+        assertTrue("com.wifi.only" in mobileScreenOffPolicy.networkPolicyBlockedPackages)
+        assertTrue("com.sleep.block" in mobileScreenOffPolicy.networkPolicyBlockedPackages)
+        // Banking app stays bypassed even when screen is off on mobile data
+        assertTrue("com.phonepe.app" in mobileScreenOffPolicy.disallowedPackages)
+        assertFalse("com.phonepe.app" in mobileScreenOffPolicy.internetBlockedPackages)
     }
 
     @Test

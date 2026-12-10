@@ -225,6 +225,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAllowWifi(packageName: String, allowWifi: Boolean) {
+        viewModelScope.launch {
+            repository.setAllowWifi(packageName, allowWifi)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun setAllowMobileData(packageName: String, allowMobileData: Boolean) {
+        viewModelScope.launch {
+            repository.setAllowMobileData(packageName, allowMobileData)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun setBlockWhenScreenOff(packageName: String, blockWhenScreenOff: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockWhenScreenOff(packageName, blockWhenScreenOff)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun setQuarantined(packageName: String, quarantined: Boolean) {
+        viewModelScope.launch {
+            repository.setQuarantined(packageName, quarantined)
+            reloadVpnIfRunning()
+        }
+    }
+
     fun toggleBankingAutoBypass(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setBankingAutoBypass(enabled)
@@ -263,6 +291,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleStartOnBoot(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setStartOnBoot(enabled)
+        }
+    }
+
+    fun toggleOemTelemetryBlocking(enabled: Boolean) {
+        viewModelScope.launch {
+            com.example.FirewallApplication.setOemTelemetryEnabled(getApplication(), enabled)
+            repository.preferences.setOemTelemetryBlockingEnabled(enabled)
+        }
+    }
+
+    fun setProtectionMode(mode: com.example.data.prefs.ProtectionMode) {
+        viewModelScope.launch {
+            repository.preferences.setProtectionMode(mode)
+            if (mode == com.example.data.prefs.ProtectionMode.STRICT_LOCKDOWN) {
+                com.example.FirewallApplication.setOemTelemetryEnabled(getApplication(), true)
+            }
+            reloadVpnIfRunning()
         }
     }
 
