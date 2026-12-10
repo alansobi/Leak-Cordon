@@ -1,0 +1,672 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.db.AppFirewallMode
+import com.example.ui.MainUiState
+import com.example.ui.theme.CordonAmber
+import com.example.ui.theme.CordonCrimson
+import com.example.ui.theme.CordonCyan
+import com.example.ui.theme.CordonEmerald
+import com.example.ui.theme.CordonObsidian
+import com.example.ui.theme.JetBrainsMonoFamily
+import kotlin.math.cos
+import kotlin.math.sin
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CordonDashboardScreen(
+    state: MainUiState,
+    onToggleVpn: (Boolean) -> Unit,
+    onToggleBankingAutoBypass: (Boolean) -> Unit,
+    onTogglePaymentBypass: (Boolean) -> Unit,
+    onToggleStrictBlocking: (Boolean) -> Unit,
+    onToggleStartOnBoot: (Boolean) -> Unit,
+    onProbeDomain: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isActive = state.settings.vpnCurrentlyRunning
+    val bankingBypassCount = state.appRules.count {
+        it.firewallMode == AppFirewallMode.BYPASS.name ||
+            (it.isBankingApp && state.settings.bankingAutoBypass)
+    }
+
+    var probeText by remember { mutableStateOf("app-measurement.com") }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item {
+            CordonHeroCard(
+                isActive = isActive,
+                paymentBypassActive = state.settings.paymentBypassActive,
+                builtInRulesCount = state.builtInRulesCount,
+                customRulesCount = state.customDomainRules.size,
+                onToggleVpn = onToggleVpn
+            )
+        }
+
+        item {
+            ZeroCloudAssuranceStrip()
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                MetricTile(
+                    title = "Trackers Blocked",
+                    value = state.blockedDnsCount.toString(),
+                    accent = CordonCrimson,
+                    icon = Icons.Rounded.Block,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    title = "DNS Inspected",
+                    value = state.totalDnsCount.toString(),
+                    accent = CordonCyan,
+                    icon = Icons.Rounded.Dns,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                MetricTile(
+                    title = "Banking Bypass",
+                    value = bankingBypassCount.toString(),
+                    accent = CordonAmber,
+                    icon = Icons.Rounded.AccountBalance,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    title = "Params Stripped",
+                    value = state.totalStrippedParams.toString(),
+                    accent = CordonEmerald,
+                    icon = Icons.Rounded.LinkOff,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        item {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "PROTECTION CONTROLS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    CordonToggleRow(
+                        title = "Banking Auto-Bypass",
+                        subtitle = "Keep detected UPI & banking apps outside VPN tunnel",
+                        icon = Icons.Rounded.AccountBalance,
+                        accent = CordonAmber,
+                        checked = state.settings.bankingAutoBypass,
+                        onCheckedChange = onToggleBankingAutoBypass,
+                        testTag = "toggle_banking_auto_bypass"
+                    )
+                    CordonToggleRow(
+                        title = "Payment Direct Mode",
+                        subtitle = "Synced with Quick Settings tile for instant checkout bypass",
+                        icon = Icons.Rounded.Payments,
+                        accent = CordonAmber,
+                        checked = state.settings.paymentBypassActive,
+                        onCheckedChange = onTogglePaymentBypass,
+                        testTag = "toggle_payment_bypass"
+                    )
+                    CordonToggleRow(
+                        title = "Strict Heuristic Blocking",
+                        subtitle = "Match tracker subdomains & telemetry keywords locally",
+                        icon = Icons.Rounded.Security,
+                        accent = CordonEmerald,
+                        checked = state.settings.strictTrackerBlocking,
+                        onCheckedChange = onToggleStrictBlocking,
+                        testTag = "toggle_strict_blocking"
+                    )
+                    CordonToggleRow(
+                        title = "Restore Cordon on Boot",
+                        subtitle = "Re-arm local VPN firewall automatically after restart",
+                        icon = Icons.Rounded.RestartAlt,
+                        accent = CordonCyan,
+                        checked = state.settings.startOnBoot,
+                        onCheckedChange = onToggleStartOnBoot,
+                        testTag = "toggle_start_on_boot"
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Radar,
+                            contentDescription = "Local DNS Probe",
+                            tint = CordonCyan
+                        )
+                        Column {
+                            Text(
+                                text = "Local DNS Wire Probe",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Simulate an RFC 1035 IPv4/UDP DNS packet through the offline filter",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = probeText,
+                            onValueChange = { probeText = it },
+                            singleLine = true,
+                            label = { Text("Domain to inspect") },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dns_probe_input")
+                        )
+                        Button(
+                            onClick = { onProbeDomain(probeText) },
+                            modifier = Modifier
+                                .height(52.dp)
+                                .testTag("dns_probe_button")
+                        ) {
+                            Text("Probe")
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "app-measurement.com",
+                            "pixel.facebook.com",
+                            "api.fpjs.io",
+                            "wikipedia.org"
+                        ).forEach { sample ->
+                            AssistChip(
+                                onClick = {
+                                    probeText = sample
+                                    onProbeDomain(sample)
+                                },
+                                label = {
+                                    Text(
+                                        text = sample,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                modifier = Modifier.testTag("probe_sample_${sample.replace('.', '_')}")
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = state.lastProbeVerdict != null) {
+                        state.lastProbeVerdict?.let { verdict ->
+                            val vColor = if (verdict.blocked) CordonCrimson else CordonEmerald
+                            Surface(
+                                color = vColor.copy(alpha = 0.13f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, vColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = if (verdict.blocked) "SINKHOLED (NXDOMAIN)" else "ALLOWED",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = vColor,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${verdict.domain} · ${verdict.category}",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    verdict.matchedRule?.let { rule ->
+                                        Text(
+                                            text = "Matched local signature: $rule",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CordonHeroCard(
+    isActive: Boolean,
+    paymentBypassActive: Boolean,
+    builtInRulesCount: Int,
+    customRulesCount: Int,
+    onToggleVpn: (Boolean) -> Unit
+) {
+    val accentColor by animateColorAsState(
+        targetValue = when {
+            isActive && paymentBypassActive -> CordonAmber
+            isActive -> CordonEmerald
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        label = "cordonAccent"
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "radarSweep")
+    val sweepAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sweepAngle"
+    )
+
+    Surface(
+        modifier = Modifier
+            .widthIn(max = 840.dp)
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (isActive) accentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(26.dp)
+            ),
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = if (isActive) 0.16f else 0.05f),
+                            Color.Transparent
+                        ),
+                        radius = 750f
+                    )
+                )
+                .padding(22.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(132.dp)
+                        .clip(CircleShape)
+                        .clickable { onToggleVpn(!isActive) }
+                        .testTag("vpn_shield_orb_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val maxRadius = size.minDimension / 2f - 4.dp.toPx()
+
+                        drawCircle(
+                            color = accentColor.copy(alpha = 0.18f),
+                            radius = maxRadius,
+                            center = center,
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                        drawCircle(
+                            color = accentColor.copy(alpha = 0.12f),
+                            radius = maxRadius * 0.72f,
+                            center = center,
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+
+                        if (isActive) {
+                            drawArc(
+                                color = accentColor,
+                                startAngle = sweepAngle,
+                                sweepAngle = 80f,
+                                useCenter = false,
+                                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            val rad = Math.toRadians(sweepAngle.toDouble())
+                            val dotX = center.x + (maxRadius * cos(rad)).toFloat()
+                            val dotY = center.y + (maxRadius * sin(rad)).toFloat()
+                            drawCircle(
+                                color = accentColor,
+                                radius = 4.dp.toPx(),
+                                center = Offset(dotX, dotY)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(74.dp)
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = if (isActive) 0.22f else 0.10f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isActive) Icons.Rounded.GppGood else Icons.Rounded.PowerSettingsNew,
+                            contentDescription = if (isActive) "Disable Leak Cordon" else "Enable Leak Cordon",
+                            tint = accentColor,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isActive && paymentBypassActive -> "CORDON ACTIVE · PAYMENT DIRECT"
+                            isActive -> "CORDON ENGAGED"
+                            else -> "CORDON STANDBY"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accentColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isActive) "Local Tunnel Protecting Device" else "Zero-Cloud Privacy Firewall",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${builtInRulesCount + customRulesCount} offline tracker & telemetry rules armed",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Button(
+                    onClick = { onToggleVpn(!isActive) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isActive) MaterialTheme.colorScheme.surfaceContainerHigh else CordonEmerald,
+                        contentColor = if (isActive) MaterialTheme.colorScheme.onSurface else CordonObsidian
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("vpn_primary_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (isActive) Icons.Rounded.PowerSettingsNew else Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isActive) "Pause Local Firewall" else "Engage Local Firewall",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZeroCloudAssuranceStrip() {
+    Surface(
+        modifier = Modifier
+            .widthIn(max = 840.dp)
+            .fillMaxWidth()
+            .border(1.dp, CordonEmerald.copy(alpha = 0.30f), RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
+        color = CordonEmerald.copy(alpha = 0.08f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = "Zero Cloud Guarantee",
+                tint = CordonEmerald,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "NO INTERNET PERMISSION · 100% LOCAL · ZERO TELEMETRY",
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = CordonEmerald
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    title: String,
+    value: String,
+    accent: Color,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineMedium,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun CordonToggleRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = CordonObsidian,
+                checkedTrackColor = accent
+            ),
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Leak Cordon",
+  "description": "100% local, zero-cloud, no-root Android privacy firewall, DNS tracker blocker, banking auto-bypass, and link sanitizer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
