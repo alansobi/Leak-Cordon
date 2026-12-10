@@ -45,4 +45,13 @@ class ExampleUnitTest {
     assertEquals("https://example.org/product?id=42", result!!.cleanUrl)
     assertTrue(result.strippedParams.containsAll(listOf("utm_source", "fbclid", "gclid")))
   }
+
+  @Test
+  fun appNameResourceMatchesLeakCordon() {
+    val stringsFile = java.io.File("src/main/res/values/strings.xml")
+    if (stringsFile.exists()) {
+      val content = stringsFile.readText()
+      assertTrue(content.contains("<string name=\"app_name\">Leak Cordon</string>"))
+    }
+  }
 }
