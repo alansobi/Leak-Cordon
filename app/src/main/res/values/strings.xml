@@ -1,12 +1,15 @@
 <resources>
     <string name="app_name">Leak Cordon</string>
     <string name="link_sanitizer_activity_label">Clean Link with Leak Cordon</string>
-    <string name="payment_tile_label">Payment Bypass</string>
+    <string name="payment_tile_label">Payment Safe Mode</string>
     <string name="vpn_notification_channel_name">Local Firewall Status</string>
-    <string name="vpn_notification_channel_desc">Persistent status indicator for the local zero-cloud DNS and firewall cordon.</string>
+    <string name="vpn_notification_channel_desc">Persistent status indicator for the local zero-cloud DNS and ad-blocking cordon.</string>
     <string name="vpn_notification_title">Leak Cordon Active</string>
     <string name="vpn_notification_text">Local DNS tracker filter and per-app cordon active (zero cloud).</string>
-    <string name="vpn_notification_bypass_text">Banking payment bypass active — financial apps routed directly.</string>
+    <string name="vpn_notification_bypass_text">Payment Safe Mode active — banking apps routed directly.</string>
+    <string name="screen_guard_channel_name">Screen Share Security Alerts</string>
+    <string name="screen_guard_channel_desc">Warns locally when screen casting or virtual displays are active during banking sessions.</string>
+    <string name="screen_guard_alert_title">Screen Sharing Detected</string>
     <string name="nav_cordon">Cordon</string>
     <string name="nav_apps">Apps</string>
     <string name="nav_telemetry">Telemetry</string>

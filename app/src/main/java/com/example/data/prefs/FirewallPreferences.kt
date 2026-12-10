@@ -20,10 +20,19 @@ data class FirewallSettings(
     val vpnCurrentlyRunning: Boolean = false,
     val bankingAutoBypass: Boolean = true,
     val paymentBypassActive: Boolean = false,
+    val paymentBypassExpiresAt: Long = 0L,
     val strictTrackerBlocking: Boolean = true,
+    val screenOffLockdownEnabled: Boolean = true,
+    val blockDoHBypassEnabled: Boolean = true,
     val startOnBoot: Boolean = true,
-    val packetsInspectedTotal: Long = 0L
-)
+    val packetsInspectedTotal: Long = 0L,
+    val sessionBlockedCount: Long = 0L
+) {
+    fun isPaymentSafeModeCurrentlyActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!paymentBypassActive) return false
+        return paymentBypassExpiresAt == 0L || nowMs < paymentBypassExpiresAt
+    }
+}
 
 class FirewallPreferences(private val context: Context) {
 
@@ -32,9 +41,13 @@ class FirewallPreferences(private val context: Context) {
         val VPN_RUNNING = booleanPreferencesKey("vpn_running")
         val BANKING_AUTO_BYPASS = booleanPreferencesKey("banking_auto_bypass")
         val PAYMENT_BYPASS_ACTIVE = booleanPreferencesKey("payment_bypass_active")
+        val PAYMENT_BYPASS_EXPIRES_AT = longPreferencesKey("payment_bypass_expires_at")
         val STRICT_TRACKER_BLOCKING = booleanPreferencesKey("strict_tracker_blocking")
+        val SCREEN_OFF_LOCKDOWN = booleanPreferencesKey("screen_off_lockdown")
+        val BLOCK_DOH_BYPASS = booleanPreferencesKey("block_doh_bypass")
         val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
         val PACKETS_INSPECTED_TOTAL = longPreferencesKey("packets_inspected_total")
+        val SESSION_BLOCKED_COUNT = longPreferencesKey("session_blocked_count")
     }
 
     val settingsFlow: Flow<FirewallSettings> = context.firewallDataStore.data.map { prefs ->
@@ -43,9 +56,13 @@ class FirewallPreferences(private val context: Context) {
             vpnCurrentlyRunning = prefs[Keys.VPN_RUNNING] ?: false,
             bankingAutoBypass = prefs[Keys.BANKING_AUTO_BYPASS] ?: true,
             paymentBypassActive = prefs[Keys.PAYMENT_BYPASS_ACTIVE] ?: false,
+            paymentBypassExpiresAt = prefs[Keys.PAYMENT_BYPASS_EXPIRES_AT] ?: 0L,
             strictTrackerBlocking = prefs[Keys.STRICT_TRACKER_BLOCKING] ?: true,
+            screenOffLockdownEnabled = prefs[Keys.SCREEN_OFF_LOCKDOWN] ?: true,
+            blockDoHBypassEnabled = prefs[Keys.BLOCK_DOH_BYPASS] ?: true,
             startOnBoot = prefs[Keys.START_ON_BOOT] ?: true,
-            packetsInspectedTotal = prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L
+            packetsInspectedTotal = prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L,
+            sessionBlockedCount = prefs[Keys.SESSION_BLOCKED_COUNT] ?: 0L
         )
     }
 
@@ -56,29 +73,47 @@ class FirewallPreferences(private val context: Context) {
     }
 
     suspend fun setVpnRunning(running: Boolean) {
-        context.firewallDataStore.edit { it[Keys.VPN_RUNNING] = running }
+        context.firewallDataStore.edit {
+            it[Keys.VPN_RUNNING] = running
+            if (!running) {
+                it[Keys.SESSION_BLOCKED_COUNT] = 0L
+            }
+        }
     }
 
     suspend fun setBankingAutoBypass(enabled: Boolean) {
         context.firewallDataStore.edit { it[Keys.BANKING_AUTO_BYPASS] = enabled }
     }
 
-    suspend fun setPaymentBypassActive(active: Boolean) {
-        context.firewallDataStore.edit { it[Keys.PAYMENT_BYPASS_ACTIVE] = active }
+    suspend fun setPaymentBypassActive(active: Boolean, durationMs: Long = 3 * 60 * 1000L) {
+        context.firewallDataStore.edit {
+            it[Keys.PAYMENT_BYPASS_ACTIVE] = active
+            it[Keys.PAYMENT_BYPASS_EXPIRES_AT] = if (active) System.currentTimeMillis() + durationMs else 0L
+        }
     }
 
     suspend fun setStrictTrackerBlocking(enabled: Boolean) {
         context.firewallDataStore.edit { it[Keys.STRICT_TRACKER_BLOCKING] = enabled }
     }
 
+    suspend fun setScreenOffLockdownEnabled(enabled: Boolean) {
+        context.firewallDataStore.edit { it[Keys.SCREEN_OFF_LOCKDOWN] = enabled }
+    }
+
+    suspend fun setBlockDoHBypassEnabled(enabled: Boolean) {
+        context.firewallDataStore.edit { it[Keys.BLOCK_DOH_BYPASS] = enabled }
+    }
+
     suspend fun setStartOnBoot(enabled: Boolean) {
         context.firewallDataStore.edit { it[Keys.START_ON_BOOT] = enabled }
     }
 
-    suspend fun incrementPacketsInspected(delta: Long = 1L) {
+    suspend fun incrementTrafficCounters(blocked: Boolean) {
         context.firewallDataStore.edit { prefs ->
-            val current = prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L
-            prefs[Keys.PACKETS_INSPECTED_TOTAL] = current + delta
+            prefs[Keys.PACKETS_INSPECTED_TOTAL] = (prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L) + 1L
+            if (blocked) {
+                prefs[Keys.SESSION_BLOCKED_COUNT] = (prefs[Keys.SESSION_BLOCKED_COUNT] ?: 0L) + 1L
+            }
         }
     }
 }

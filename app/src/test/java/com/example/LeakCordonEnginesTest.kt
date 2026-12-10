@@ -1,85 +1,161 @@
 package com.example
 
+import com.example.data.AppRuleEntity
 import com.example.data.BlockReason
 import com.example.data.CustomDomainRuleEntity
 import com.example.data.TrafficLogEntity
+import com.example.data.TrafficLogExporter
+import com.example.data.prefs.FirewallSettings
 import com.example.engine.AssetRuleLoader
-import com.example.engine.BankingAppDetector
+import com.example.engine.BankingBypassManager
 import com.example.engine.CidrRange
 import com.example.engine.DnsPacketParser
+import com.example.engine.IpPacketHeader
 import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
-import com.example.engine.TrackerBlocklistEngine
-import com.example.data.TrafficLogExporter
+import com.example.engine.RuleEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
 
 class LeakCordonEnginesTest {
 
     @Test
-    fun `dns packet parser round-trips ipv4 udp dns query and builds nxdomain sinkhole`() {
-        val rawQuery = DnsPacketParser.buildTestIpv4UdpDnsQuery("app-measurement.com")
-        val parsed = DnsPacketParser.parseIpv4UdpDnsQuery(rawQuery, rawQuery.size)
+    fun `dns packet parser handles ipv4 and ipv6 queries, zero-ip sinkholes, and tcp rst`() {
+        val rawV4 = DnsPacketParser.buildTestIpv4UdpDnsQuery("app-measurement.com", qType = 1)
+        val parsedV4 = DnsPacketParser.parseDnsQuery(rawV4, rawV4.size)
+        assertNotNull(parsedV4)
+        assertEquals(4, parsedV4!!.ipVersion)
+        assertEquals("app-measurement.com", parsedV4.domain)
 
-        assertNotNull(parsed)
-        assertEquals("app-measurement.com", parsed!!.domain)
-        assertEquals("A", parsed.qTypeName)
-        assertEquals(53, parsed.destPort)
+        val sinkholeV4 = DnsPacketParser.buildSinkholeDnsResponse(parsedV4, zeroIpAnswer = true)
+        val ansCountV4 = ((sinkholeV4[28 + 6].toInt() and 0xFF) shl 8) or (sinkholeV4[28 + 7].toInt() and 0xFF)
+        assertEquals(1, ansCountV4)
 
-        val response = DnsPacketParser.buildSinkholeDnsResponse(parsed)
-        val flagsHigh = response[28 + 2].toInt() and 0xFF
-        val flagsLow = response[28 + 3].toInt() and 0xFF
-        assertTrue((flagsHigh and 0x80) != 0)
-        assertEquals(3, flagsLow and 0x0F)
+        val rawV6 = DnsPacketParser.buildTestIpv6UdpDnsQuery("doubleclick.net", qType = 28)
+        val parsedV6 = DnsPacketParser.parseDnsQuery(rawV6, rawV6.size)
+        assertNotNull(parsedV6)
+        assertEquals(6, parsedV6!!.ipVersion)
+        assertEquals("AAAA", parsedV6.qTypeName)
+        val sinkholeV6 = DnsPacketParser.buildSinkholeDnsResponse(parsedV6, zeroIpAnswer = true)
+        assertEquals(6, (sinkholeV6[0].toInt() ushr 4) and 0x0F)
+
+        val tcpSynHeader = IpPacketHeader(
+            ipVersion = 4,
+            protocol = DnsPacketParser.PROTO_TCP,
+            headerLength = 20,
+            totalLength = 40,
+            sourceIp = byteArrayOf(10, 0, 0, 2),
+            destIp = byteArrayOf(104, 192.toByte(), 208.toByte(), 5),
+            sourcePort = 44555,
+            destPort = 443,
+            tcpSeq = 1000L,
+            tcpAck = 0L,
+            tcpFlags = 0x02
+        )
+        val rst = DnsPacketParser.buildTcpRstResponse(tcpSynHeader)
+        assertNotNull(rst)
+        assertEquals(0x14, rst!![33].toInt() and 0xFF) // RST + ACK
     }
 
     @Test
-    fun `tracker blocklist evaluates whitelist, doh leak, host block, cname cloak, regex, and cidr range`() {
+    fun `rule engine enforces all 4 layers, whitelist precedence, and payment safe mode`() {
         val bundle = LocalRuleBundle(
             essentialWhitelist = setOf("mtalk.google.com", "npci.org.in"),
-            blockedHosts = setOf("doubleclick.net", "unityads.unity3d.com"),
+            blockedHosts = setOf("doubleclick.net", "update-kyc-banking-india.com"),
             regexAdPatterns = listOf(Regex("^([a-z0-9-]+\\.)?adserver[0-9-]*\\..+", RegexOption.IGNORE_CASE)),
             dohLeakDomains = setOf("dns.google", "cloudflare-dns.com"),
             cnameCloakRoots = setOf("eulerian.net"),
             cidrAdRanges = listOf(CidrRange.parse("104.192.208.0/20")!!)
         )
+        val engine = RuleEngine(bundle)
 
-        val whitelisted = TrackerBlocklistEngine.evaluateDomain("mtalk.google.com", bundle)
+        // Whitelist overrides everything
+        val whitelisted = engine.evaluateDomain("mtalk.google.com")
         assertFalse(whitelisted.blocked)
         assertEquals(BlockReason.WHITELISTED, whitelisted.blockReason)
 
-        val doh = TrackerBlocklistEngine.evaluateDomain("dns.google", bundle)
-        assertTrue(doh.blocked)
-        assertEquals(BlockReason.DOH_LEAK, doh.blockReason)
+        // Layer 1 parent subdomain walk
+        val layer1 = engine.evaluateDomain("sub.tracker.doubleclick.net")
+        assertTrue(layer1.blocked)
+        assertEquals(BlockReason.HOST_BLOCK, layer1.blockReason)
 
-        val hostBlock = TrackerBlocklistEngine.evaluateDomain("googleads.g.doubleclick.net", bundle)
-        assertTrue(hostBlock.blocked)
-        assertEquals(BlockReason.HOST_BLOCK, hostBlock.blockReason)
+        // Layer 2 regex
+        val layer2 = engine.evaluateDomain("adserver-12.shop.com")
+        assertTrue(layer2.blocked)
+        assertEquals(BlockReason.REGEX_AD_PATTERN, layer2.blockReason)
 
-        val cname = TrackerBlocklistEngine.evaluateDomain("metrics.eulerian.net", bundle)
-        assertTrue(cname.blocked)
-        assertEquals(BlockReason.CNAME_CLOAK, cname.blockReason)
+        // Layer 3 CNAME unmasker
+        val layer3 = engine.evaluateCnameTargets(
+            queryDomain = "metrics.innocentsite.com",
+            cnameTargets = listOf("collector.eulerian.net")
+        )
+        assertTrue(layer3.blocked)
+        assertEquals(BlockReason.CNAME_CLOAK, layer3.blockReason)
 
-        val regex = TrackerBlocklistEngine.evaluateDomain("adserver-42.cdn-example.com", bundle)
-        assertTrue(regex.blocked)
-        assertEquals(BlockReason.REGEX_AD_PATTERN, regex.blockReason)
+        // Layer 4 direct IP + port 853 DoT block
+        val layer4Ip = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("104.192.210.55").address,
+            destIpString = "104.192.210.55",
+            destPort = 443
+        )
+        assertNotNull(layer4Ip)
+        assertEquals(BlockReason.IP_AD_RANGE, layer4Ip!!.blockReason)
 
-        val cidr = TrackerBlocklistEngine.evaluateDomain("104.192.210.55", bundle)
-        assertTrue(cidr.blocked)
-        assertEquals(BlockReason.IP_AD_RANGE, cidr.blockReason)
+        val dotBlock = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("8.8.8.8").address,
+            destIpString = "8.8.8.8",
+            destPort = 853
+        )
+        assertNotNull(dotBlock)
+        assertEquals(BlockReason.DOH_LEAK, dotBlock!!.blockReason)
 
-        val overridden = TrackerBlocklistEngine.evaluateDomain(
+        // Payment Safe Mode pauses background rules while keeping phishing blocked
+        val safeModeAd = engine.evaluateDomain("doubleclick.net", paymentSafeMode = true)
+        assertFalse(safeModeAd.blocked)
+        val safeModePhishing = engine.evaluateDomain("update-kyc-banking-india.com", paymentSafeMode = true)
+        assertTrue(safeModePhishing.blocked)
+
+        // Custom user ALLOW override
+        val overridden = engine.evaluateDomain(
             rawDomain = "doubleclick.net",
-            ruleBundle = bundle,
             customRules = listOf(CustomDomainRuleEntity(domain = "doubleclick.net", ruleType = "ALLOW"))
         )
         assertFalse(overridden.blocked)
+    }
+
+    @Test
+    fun `dns response cname extractor parses wire-format answer cname`() {
+        val dnsPayload = buildMockCnameResponse("metrics.shop.com", "track.eulerian.net")
+        val cnames = DnsPacketParser.parseDnsResponseCnames(dnsPayload)
+        assertEquals(listOf("track.eulerian.net"), cnames)
+    }
+
+    @Test
+    fun `banking bypass manager builds accurate tunnel exclusion policy`() {
+        val rules = listOf(
+            AppRuleEntity("com.phonepe.app", "PhonePe", isBypassedForBanking = true, isInternetBlocked = false, isAdBlockEnabled = false),
+            AppRuleEntity("com.noisy.game", "Noisy Game", isBypassedForBanking = false, isInternetBlocked = true, isAdBlockEnabled = true)
+        )
+        val policy = BankingBypassManager.buildTunnelPolicy(
+            selfPackage = "com.leakcordon.firewall",
+            appRules = rules,
+            allowlistPackages = setOf("com.digilocker.android"),
+            settings = FirewallSettings(bankingAutoBypass = true)
+        )
+        assertTrue("com.phonepe.app" in policy.disallowedPackages)
+        assertTrue("com.digilocker.android" in policy.disallowedPackages)
+        assertTrue("com.leakcordon.firewall" in policy.disallowedPackages)
+        assertTrue("com.noisy.game" in policy.internetBlockedPackages)
+        assertTrue("com.phonepe.app" in policy.adBlockDisabledPackages)
     }
 
     @Test
@@ -161,10 +237,37 @@ class LeakCordonEnginesTest {
         assertTrue(result.strippedParams.containsAll(listOf("si", "utm_source", "fbclid")))
     }
 
-    @Test
-    fun `banking detector identifies upi and government packages`() {
-        assertTrue(BankingAppDetector.isBankingOrPaymentApp("com.google.android.apps.nbu.paisa.user", "GPay"))
-        assertTrue(BankingAppDetector.isBankingOrPaymentApp("com.digilocker.android", "DigiLocker"))
-        assertFalse(BankingAppDetector.isBankingOrPaymentApp("org.mozilla.firefox", "Firefox"))
+    private fun buildMockCnameResponse(qname: String, cnameTarget: String): ByteArray {
+        fun encodeName(name: String): ByteArray {
+            val out = ByteArrayOutputStream()
+            name.split('.').forEach { part ->
+                val b = part.toByteArray(StandardCharsets.US_ASCII)
+                out.write(b.size)
+                out.write(b)
+            }
+            out.write(0)
+            return out.toByteArray()
+        }
+
+        val bos = ByteArrayOutputStream()
+        bos.write(0x12); bos.write(0x34) // TxID
+        bos.write(0x81); bos.write(0x80) // Response
+        bos.write(0x00); bos.write(0x01) // QDCOUNT=1
+        bos.write(0x00); bos.write(0x01) // ANCOUNT=1
+        bos.write(0x00); bos.write(0x00)
+        bos.write(0x00); bos.write(0x00)
+        bos.write(encodeName(qname))
+        bos.write(0x00); bos.write(0x01) // QTYPE=A
+        bos.write(0x00); bos.write(0x01) // QCLASS=IN
+
+        // Answer RR
+        bos.write(0xC0); bos.write(0x0C) // pointer to question name
+        bos.write(0x00); bos.write(0x05) // TYPE=CNAME
+        bos.write(0x00); bos.write(0x01) // CLASS=IN
+        bos.write(0x00); bos.write(0x00); bos.write(0x00); bos.write(60) // TTL=60
+        val rdata = encodeName(cnameTarget)
+        bos.write(0x00); bos.write(rdata.size)
+        bos.write(rdata)
+        return bos.toByteArray()
     }
 }

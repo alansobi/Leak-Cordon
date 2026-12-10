@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.GppGood
@@ -41,7 +42,9 @@ import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -89,11 +92,14 @@ fun CordonDashboardScreen(
     onToggleBankingAutoBypass: (Boolean) -> Unit,
     onTogglePaymentBypass: (Boolean) -> Unit,
     onToggleStrictBlocking: (Boolean) -> Unit,
+    onToggleScreenOffLockdown: (Boolean) -> Unit,
+    onToggleBlockDoHBypass: (Boolean) -> Unit,
     onToggleStartOnBoot: (Boolean) -> Unit,
     onProbeDomain: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isActive = state.settings.vpnCurrentlyRunning
+    val safeModeActive = state.settings.isPaymentSafeModeCurrentlyActive()
     val bankingBypassCount = state.appRules.count { it.isBypassedForBanking }
     val bundle = state.ruleBundle
 
@@ -105,10 +111,48 @@ fun CordonDashboardScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (state.screenGuardStatus.isVirtualDisplayActive) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .widthIn(max = 840.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, CordonCrimson.copy(alpha = 0.6f), RoundedCornerShape(16.dp)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = CordonCrimson.copy(alpha = 0.14f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenShare,
+                            contentDescription = "Screen Sharing Detected",
+                            tint = CordonCrimson
+                        )
+                        Column {
+                            Text(
+                                text = "Screen Sharing / Virtual Display Active",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = CordonCrimson,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Detected: ${state.screenGuardStatus.activeDisplayNames.joinToString(", ")}. Avoid opening banking/UPI apps until casting stops.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             CordonHeroCard(
                 isActive = isActive,
-                paymentBypassActive = state.settings.paymentBypassActive,
+                paymentSafeMode = safeModeActive,
                 totalRulesCount = bundle.totalRuleCount + state.customDomainRules.size,
                 whitelistCount = bundle.essentialWhitelist.size,
                 onToggleVpn = onToggleVpn
@@ -181,12 +225,12 @@ fun CordonDashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "ON-DEVICE RULE ENGINE",
+                        text = "4-LAYER ON-DEVICE RULE ENGINE",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "${bundle.blockedHosts.size} Hosts · ${bundle.regexAdPatterns.size} Regex · ${bundle.cidrAdRanges.size} Ad CIDRs · ${bundle.dohLeakDomains.size} DoH Leaks · ${bundle.bankingPackages.size} Banking Allowlist",
+                        text = "${bundle.blockedHosts.size} Hosts · ${bundle.regexAdPatterns.size} Regex · ${bundle.cnameCloakRoots.size} CNAME Roots · ${bundle.cidrAdRanges.size} Ad CIDRs · ${bundle.dohLeakDomains.size} DoH Leaks",
                         fontFamily = JetBrainsMonoFamily,
                         style = MaterialTheme.typography.bodySmall,
                         color = CordonEmerald
@@ -225,22 +269,40 @@ fun CordonDashboardScreen(
                         testTag = "toggle_banking_auto_bypass"
                     )
                     CordonToggleRow(
-                        title = "Payment Direct Mode",
-                        subtitle = "Synced with Quick Settings tile for instant checkout bypass",
+                        title = "Payment Safe Mode (3m)",
+                        subtitle = "Pause strict background rules for 3m while keeping phishing blocked",
                         icon = Icons.Rounded.Payments,
                         accent = CordonAmber,
-                        checked = state.settings.paymentBypassActive,
+                        checked = safeModeActive,
                         onCheckedChange = onTogglePaymentBypass,
                         testTag = "toggle_payment_bypass"
                     )
                     CordonToggleRow(
+                        title = "Block DoT / DoH Ad-Bypass",
+                        subtitle = "Block port 853 & direct public DNS bypass IPs used by ad SDKs",
+                        icon = Icons.Rounded.Shield,
+                        accent = CordonCyan,
+                        checked = state.settings.blockDoHBypassEnabled,
+                        onCheckedChange = onToggleBlockDoHBypass,
+                        testTag = "toggle_block_doh_bypass"
+                    )
+                    CordonToggleRow(
                         title = "Regex & Subdomain Blocking",
-                        subtitle = "Catch rotating ad subdomains, CNAME cloaks & DoH leaks locally",
+                        subtitle = "Match rotating ad subdomains & CNAME cloaks locally",
                         icon = Icons.Rounded.Security,
                         accent = CordonEmerald,
                         checked = state.settings.strictTrackerBlocking,
                         onCheckedChange = onToggleStrictBlocking,
                         testTag = "toggle_strict_blocking"
+                    )
+                    CordonToggleRow(
+                        title = "Strict Screen-Off Lockdown",
+                        subtitle = "Block background telemetry & analytics beacons when screen is off",
+                        icon = Icons.Rounded.Bedtime,
+                        accent = CordonCrimson,
+                        checked = state.settings.screenOffLockdownEnabled,
+                        onCheckedChange = onToggleScreenOffLockdown,
+                        testTag = "toggle_screen_off_lockdown"
                     )
                     CordonToggleRow(
                         title = "Restore Cordon on Boot",
@@ -279,7 +341,7 @@ fun CordonDashboardScreen(
                         )
                         Column {
                             Text(
-                                text = "Local DNS & CIDR Wire Probe",
+                                text = "Local 4-Layer Wire Probe",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -390,14 +452,14 @@ fun CordonDashboardScreen(
 @Composable
 private fun CordonHeroCard(
     isActive: Boolean,
-    paymentBypassActive: Boolean,
+    paymentSafeMode: Boolean,
     totalRulesCount: Int,
     whitelistCount: Int,
     onToggleVpn: (Boolean) -> Unit
 ) {
     val accentColor by animateColorAsState(
         targetValue = when {
-            isActive && paymentBypassActive -> CordonAmber
+            isActive && paymentSafeMode -> CordonAmber
             isActive -> CordonEmerald
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         },
@@ -512,7 +574,7 @@ private fun CordonHeroCard(
                 ) {
                     Text(
                         text = when {
-                            isActive && paymentBypassActive -> "CORDON ACTIVE · PAYMENT DIRECT"
+                            isActive && paymentSafeMode -> "CORDON ACTIVE · PAYMENT SAFE MODE (3M)"
                             isActive -> "CORDON ENGAGED"
                             else -> "CORDON STANDBY"
                         },

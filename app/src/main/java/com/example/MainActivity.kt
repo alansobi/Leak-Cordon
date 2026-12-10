@@ -263,6 +263,8 @@ private fun LeakCordonAppShell(
                             onToggleBankingAutoBypass = viewModel::toggleBankingAutoBypass,
                             onTogglePaymentBypass = viewModel::togglePaymentBypass,
                             onToggleStrictBlocking = viewModel::toggleStrictBlocking,
+                            onToggleScreenOffLockdown = viewModel::toggleScreenOffLockdown,
+                            onToggleBlockDoHBypass = viewModel::toggleBlockDoHBypass,
                             onToggleStartOnBoot = viewModel::toggleStartOnBoot,
                             onProbeDomain = viewModel::probeDomain
                         )

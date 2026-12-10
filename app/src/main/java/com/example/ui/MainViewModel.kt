@@ -13,6 +13,8 @@ import com.example.data.repository.LeakCordonRepository
 import com.example.engine.DomainVerdict
 import com.example.engine.LocalRuleBundle
 import com.example.engine.SanitizeResult
+import com.example.engine.ScreenGuardDetector
+import com.example.engine.ScreenGuardStatus
 import com.example.vpn.LocalFirewallVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,6 +46,7 @@ data class MainUiState(
     val totalTrafficCount: Int = 0,
     val totalStrippedParams: Int = 0,
     val ruleBundle: LocalRuleBundle = LocalRuleBundle(),
+    val screenGuardStatus: ScreenGuardStatus = ScreenGuardStatus(),
     val appSearchQuery: String = "",
     val appFilterTab: AppFilterTab = AppFilterTab.ALL,
     val telemetryFilterTab: TelemetryFilterTab = TelemetryFilterTab.ALL,
@@ -60,13 +63,15 @@ private data class FilterAndResults(
     val lastProbe: DomainVerdict?,
     val lastSanitize: SanitizeResult?,
     val exportMessage: String?,
-    val isScanning: Boolean
+    val isScanning: Boolean,
+    val screenGuard: ScreenGuardStatus
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = LeakCordonRepository(application.applicationContext)
     private val loadedRuleBundle = repository.getLocalRuleBundle()
+    private val screenGuardDetector = ScreenGuardDetector(application.applicationContext)
 
     private val appSearchQuery = MutableStateFlow("")
     private val appFilterTab = MutableStateFlow(AppFilterTab.ALL)
@@ -83,7 +88,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastProbeVerdict,
         lastSanitizeResult,
         exportStatusMessage,
-        isScanningApps
+        isScanningApps,
+        screenGuardDetector.status
     ) { values ->
         FilterAndResults(
             searchQuery = values[0] as String,
@@ -92,7 +98,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastProbe = values[3] as DomainVerdict?,
             lastSanitize = values[4] as SanitizeResult?,
             exportMessage = values[5] as String?,
-            isScanning = values[6] as Boolean
+            isScanning = values[6] as Boolean,
+            screenGuard = values[7] as ScreenGuardStatus
         )
     }
 
@@ -129,6 +136,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             totalTrafficCount = counters.second,
             totalStrippedParams = counters.third,
             ruleBundle = loadedRuleBundle,
+            screenGuardStatus = filters.screenGuard,
             appSearchQuery = filters.searchQuery,
             appFilterTab = filters.appFilter,
             telemetryFilterTab = filters.telemetryFilter,
@@ -144,7 +152,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        screenGuardDetector.startMonitoring()
         refreshInstalledApps()
+    }
+
+    override fun onCleared() {
+        screenGuardDetector.stopMonitoring()
+        super.onCleared()
     }
 
     fun refreshInstalledApps() {
@@ -219,6 +233,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleStrictBlocking(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setStrictTrackerBlocking(enabled)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun toggleScreenOffLockdown(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setScreenOffLockdownEnabled(enabled)
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun toggleBlockDoHBypass(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setBlockDoHBypassEnabled(enabled)
             reloadVpnIfRunning()
         }
     }

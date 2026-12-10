@@ -13,13 +13,13 @@ import com.example.data.TrafficLogExporter
 import com.example.data.prefs.FirewallPreferences
 import com.example.data.prefs.FirewallSettings
 import com.example.engine.AssetRuleLoader
-import com.example.engine.BankingAppDetector
+import com.example.engine.BankingBypassManager
 import com.example.engine.DnsPacketParser
 import com.example.engine.DomainVerdict
 import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
+import com.example.engine.RuleEngine
 import com.example.engine.SanitizeResult
-import com.example.engine.TrackerBlocklistEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -41,8 +41,10 @@ class LeakCordonRepository(
 
     fun getLocalRuleBundle(): LocalRuleBundle = AssetRuleLoader.loadFromAssets(context)
 
+    fun createRuleEngine(): RuleEngine = RuleEngine(getLocalRuleBundle())
+
     suspend fun syncInstalledApps() = withContext(Dispatchers.IO) {
-        val scanned = BankingAppDetector.scanInstalledApps(context)
+        val scanned = BankingBypassManager.scanInstalledApps(context)
         dao.insertAppRulesIfMissing(scanned)
     }
 
@@ -108,7 +110,7 @@ class LeakCordonRepository(
         if (isBlocked && packageName != "system") {
             dao.incrementAppBlockedCount(packageName)
         }
-        preferences.incrementPacketsInspected(1L)
+        preferences.incrementTrafficCounters(blocked = isBlocked)
     }
 
     suspend fun clearTrafficLogs() = withContext(Dispatchers.IO) {
@@ -127,8 +129,7 @@ class LeakCordonRepository(
 
     /**
      * Runs a real wire-format IPv4/UDP DNS query (or raw IPv4 CIDR probe) through
-     * AssetRuleLoader + DnsPacketParser + TrackerBlocklistEngine and logs it to Room
-     * with automatic 2,500-entry rolling retention.
+     * RuleEngine + DnsPacketParser and logs the verdict into Room with 2,500-entry rolling retention.
      */
     suspend fun probeDomainLocally(
         domainOrIpInput: String,
@@ -136,22 +137,22 @@ class LeakCordonRepository(
         packageName: String = "com.leakcordon.probe"
     ): DomainVerdict = withContext(Dispatchers.IO) {
         val settings = preferences.getSnapshot()
-        val bundle = getLocalRuleBundle()
+        val ruleEngine = createRuleEngine()
         val customRules = dao.getCustomDomainRulesOnce()
         val trimmed = domainOrIpInput.trim()
 
         val wirePacket = DnsPacketParser.buildTestIpv4UdpDnsQuery(trimmed)
-        val parsed = DnsPacketParser.parseIpv4UdpDnsQuery(wirePacket, wirePacket.size)
+        val parsed = DnsPacketParser.parseDnsQuery(wirePacket, wirePacket.size)
         val targetDomain = parsed?.domain ?: trimmed.lowercase()
 
-        val verdict = TrackerBlocklistEngine.evaluateDomain(
+        val verdict = ruleEngine.evaluateDomain(
             rawDomain = targetDomain,
-            ruleBundle = bundle,
             customRules = customRules,
-            strictMode = settings.strictTrackerBlocking
+            strictMode = settings.strictTrackerBlocking,
+            paymentSafeMode = settings.isPaymentSafeModeCurrentlyActive()
         )
         if (verdict.blocked && parsed != null) {
-            DnsPacketParser.buildSinkholeDnsResponse(parsed)
+            DnsPacketParser.buildSinkholeDnsResponse(parsed, zeroIpAnswer = true)
         }
 
         dao.insertTrafficLogWithRollingCleanup(
@@ -164,7 +165,7 @@ class LeakCordonRepository(
                 blockReason = verdict.blockReason.name
             )
         )
-        preferences.incrementPacketsInspected(1L)
+        preferences.incrementTrafficCounters(blocked = verdict.blocked)
         verdict
     }
 
