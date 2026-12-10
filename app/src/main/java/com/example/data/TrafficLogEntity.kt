@@ -10,6 +10,9 @@ enum class BlockReason {
     CNAME_CLOAK,
     IP_AD_RANGE,
     DOH_LEAK,
+    OEM_TELEMETRY,
+    QUARANTINE,
+    NETWORK_POLICY,
     APP_FIREWALL,
     CUSTOM_RULE,
     WHITELISTED,
@@ -28,5 +31,7 @@ data class TrafficLogEntity(
     val domain: String,
     val queryType: String = "A",
     val isBlocked: Boolean,
-    val blockReason: String
+    val blockReason: String,
+    val companyName: String? = null,
+    val trackerCategory: String? = null
 )

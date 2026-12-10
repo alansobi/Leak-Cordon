@@ -58,7 +58,7 @@ object TrafficLogExporter {
 
     fun buildCsvContent(logs: List<TrafficLogEntity>): String {
         val sb = StringBuilder()
-        sb.appendLine("id,timestamp_epoch_ms,timestamp_iso,app_name,package_name,domain,query_type,is_blocked,block_reason")
+        sb.appendLine("id,timestamp_epoch_ms,timestamp_iso,app_name,package_name,domain,query_type,is_blocked,block_reason,company_name,tracker_category")
         logs.forEach { log ->
             val iso = isoTimestampFormat.format(Date(log.timestamp))
             sb.append(log.id).append(',')
@@ -69,7 +69,9 @@ object TrafficLogExporter {
                 .append(csvEscape(log.domain)).append(',')
                 .append(csvEscape(log.queryType)).append(',')
                 .append(log.isBlocked).append(',')
-                .append(csvEscape(log.blockReason))
+                .append(csvEscape(log.blockReason)).append(',')
+                .append(csvEscape(log.companyName.orEmpty())).append(',')
+                .append(csvEscape(log.trackerCategory.orEmpty()))
                 .append('\n')
         }
         return sb.toString()

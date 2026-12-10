@@ -46,18 +46,37 @@ data class CidrRange(
     }
 }
 
+data class TrackerAttribution(
+    val company: String,
+    val category: String
+)
+
 data class LocalRuleBundle(
     val bankingPackages: Set<String> = emptySet(),
     val essentialWhitelist: Set<String> = emptySet(),
     val blockedHosts: Set<String> = emptySet(),
+    val oemTelemetryHosts: Set<String> = emptySet(),
+    val trackerCompanies: Map<String, TrackerAttribution> = emptyMap(),
     val regexAdPatterns: List<Regex> = emptyList(),
     val dohLeakDomains: Set<String> = emptySet(),
     val cnameCloakRoots: Set<String> = emptySet(),
     val cidrAdRanges: List<CidrRange> = emptyList()
 ) {
     val totalRuleCount: Int
-        get() = blockedHosts.size + regexAdPatterns.size + dohLeakDomains.size +
-            cnameCloakRoots.size + cidrAdRanges.size
+        get() = blockedHosts.size + oemTelemetryHosts.size + regexAdPatterns.size +
+            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size
+
+    fun lookupAttribution(rawDomain: String): TrackerAttribution? {
+        if (trackerCompanies.isEmpty()) return null
+        var current = rawDomain.trim().trimEnd('.').lowercase()
+        while (current.isNotEmpty()) {
+            trackerCompanies[current]?.let { return it }
+            val dotIdx = current.indexOf('.')
+            if (dotIdx == -1) break
+            current = current.substring(dotIdx + 1)
+        }
+        return null
+    }
 }
 
 object AssetRuleLoader {
@@ -82,6 +101,14 @@ object AssetRuleLoader {
                     assets.open("blocklist_hosts.txt").use(::parseHostsFile)
                 }.getOrDefault(emptySet())
 
+                val oemHosts = runCatching {
+                    assets.open("oem_telemetry_hosts.txt").use(::parseHostsFile)
+                }.getOrDefault(emptySet())
+
+                val companies = runCatching {
+                    assets.open("tracker_companies.json").use(::parseTrackerCompaniesJson)
+                }.getOrDefault(emptyMap())
+
                 val patterns = runCatching {
                     assets.open("ad_patterns.txt").use(::parseAdPatternsFile)
                 }.getOrDefault(ParsedAdPatterns())
@@ -90,6 +117,8 @@ object AssetRuleLoader {
                     bankingPackages = banking,
                     essentialWhitelist = whitelist,
                     blockedHosts = hosts,
+                    oemTelemetryHosts = oemHosts,
+                    trackerCompanies = companies,
                     regexAdPatterns = patterns.regexPatterns,
                     dohLeakDomains = patterns.dohDomains,
                     cnameCloakRoots = patterns.cnameRoots,
@@ -100,6 +129,9 @@ object AssetRuleLoader {
     }
 
     private val jsonPackageRegex = Regex(""""package"\s*:\s*"([^"]+)"""")
+    private val trackerCompanyEntryRegex = Regex(
+        """"([^"]+)"\s*:\s*\{\s*"company"\s*:\s*"([^"]+)"\s*,\s*"category"\s*:\s*"([^"]+)"\s*\}"""
+    )
 
     fun parseBankingAllowlistJson(input: InputStream): Set<String> {
         val jsonText = input.bufferedReader().use { it.readText() }
@@ -108,6 +140,20 @@ object AssetRuleLoader {
                 match.groupValues.getOrNull(1)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             }
             .toSet()
+    }
+
+    fun parseTrackerCompaniesJson(input: InputStream): Map<String, TrackerAttribution> {
+        val jsonText = input.bufferedReader().use { it.readText() }
+        val result = HashMap<String, TrackerAttribution>()
+        trackerCompanyEntryRegex.findAll(jsonText).forEach { match ->
+            val domain = match.groupValues.getOrNull(1)?.trim()?.trimEnd('.')?.lowercase().orEmpty()
+            val company = match.groupValues.getOrNull(2)?.trim().orEmpty()
+            val category = match.groupValues.getOrNull(3)?.trim().orEmpty()
+            if (domain.isNotEmpty() && company.isNotEmpty() && category.isNotEmpty()) {
+                result[domain] = TrackerAttribution(company = company, category = category)
+            }
+        }
+        return result
     }
 
     fun parseDomainLines(input: InputStream): Set<String> {

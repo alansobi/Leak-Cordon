@@ -15,8 +15,11 @@ interface FirewallDao {
     }
 
     // === App Rules ===
-    @Query("SELECT * FROM app_rules ORDER BY isBypassedForBanking DESC, appName ASC")
+    @Query("SELECT * FROM app_rules ORDER BY isQuarantined DESC, isBypassedForBanking DESC, appName ASC")
     fun observeAppRules(): Flow<List<AppRuleEntity>>
+
+    @Query("SELECT * FROM app_rules WHERE isQuarantined = 1 ORDER BY appName ASC")
+    fun observeQuarantinedApps(): Flow<List<AppRuleEntity>>
 
     @Query("SELECT * FROM app_rules")
     suspend fun getAllAppRulesOnce(): List<AppRuleEntity>
@@ -51,6 +54,34 @@ interface FirewallDao {
         timestamp: Long = System.currentTimeMillis()
     )
 
+    @Query("UPDATE app_rules SET allowWifi = :allowWifi, lastUpdatedAt = :timestamp WHERE packageName = :packageName")
+    suspend fun updateAllowWifi(
+        packageName: String,
+        allowWifi: Boolean,
+        timestamp: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE app_rules SET allowMobileData = :allowMobileData, lastUpdatedAt = :timestamp WHERE packageName = :packageName")
+    suspend fun updateAllowMobileData(
+        packageName: String,
+        allowMobileData: Boolean,
+        timestamp: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE app_rules SET blockWhenScreenOff = :blockWhenScreenOff, lastUpdatedAt = :timestamp WHERE packageName = :packageName")
+    suspend fun updateBlockWhenScreenOff(
+        packageName: String,
+        blockWhenScreenOff: Boolean,
+        timestamp: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE app_rules SET isQuarantined = :quarantined, lastUpdatedAt = :timestamp WHERE packageName = :packageName")
+    suspend fun updateQuarantined(
+        packageName: String,
+        quarantined: Boolean,
+        timestamp: Long = System.currentTimeMillis()
+    )
+
     @Query("UPDATE app_rules SET blockedCount = blockedCount + 1, lastUpdatedAt = :timestamp WHERE packageName = :packageName")
     suspend fun incrementAppBlockedCount(packageName: String, timestamp: Long = System.currentTimeMillis())
 
@@ -72,7 +103,7 @@ interface FirewallDao {
 
     @Query(
         "SELECT COUNT(*) FROM traffic_logs WHERE isBlocked = 1 AND " +
-            "blockReason IN ('CNAME_CLOAK', 'DOH_LEAK', 'APP_FIREWALL', 'CUSTOM_RULE')"
+            "blockReason IN ('CNAME_CLOAK', 'DOH_LEAK', 'OEM_TELEMETRY', 'QUARANTINE', 'NETWORK_POLICY', 'APP_FIREWALL', 'CUSTOM_RULE')"
     )
     fun observeLeaksStoppedCount(): Flow<Int>
 

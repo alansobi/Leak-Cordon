@@ -32,6 +32,7 @@ class LeakCordonRepository(
 
     val settingsFlow: Flow<FirewallSettings> = preferences.settingsFlow
     val appRulesFlow: Flow<List<AppRuleEntity>> = dao.observeAppRules()
+    val quarantinedAppsFlow: Flow<List<AppRuleEntity>> = dao.observeQuarantinedApps()
     val recentTrafficLogsFlow: Flow<List<TrafficLogEntity>> = dao.observeRecentTrafficLogs()
     val blockedTrafficCountFlow: Flow<Int> = dao.observeBlockedTrafficCount()
     val adsBlockedCountFlow: Flow<Int> = dao.observeAdsBlockedCount()
@@ -63,6 +64,26 @@ class LeakCordonRepository(
     suspend fun setAdBlockEnabled(packageName: String, enabled: Boolean) =
         withContext(Dispatchers.IO) {
             dao.updateAdBlockEnabled(packageName, enabled)
+        }
+
+    suspend fun setAllowWifi(packageName: String, allowWifi: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateAllowWifi(packageName, allowWifi)
+        }
+
+    suspend fun setAllowMobileData(packageName: String, allowMobileData: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateAllowMobileData(packageName, allowMobileData)
+        }
+
+    suspend fun setBlockWhenScreenOff(packageName: String, blockWhenScreenOff: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateBlockWhenScreenOff(packageName, blockWhenScreenOff)
+        }
+
+    suspend fun setQuarantined(packageName: String, quarantined: Boolean) =
+        withContext(Dispatchers.IO) {
+            dao.updateQuarantined(packageName, quarantined)
         }
 
     suspend fun getAllAppRulesOnce(): List<AppRuleEntity> = withContext(Dispatchers.IO) {
@@ -99,6 +120,14 @@ class LeakCordonRepository(
         isBlocked: Boolean,
         blockReason: BlockReason
     ) = withContext(Dispatchers.IO) {
+        val attribution = getLocalRuleBundle().lookupAttribution(domain)
+        val fallbackCategory = when (blockReason) {
+            BlockReason.OEM_TELEMETRY -> "OEM Telemetry"
+            BlockReason.CNAME_CLOAK -> "CNAME Tracker"
+            BlockReason.DOH_LEAK -> "Encrypted DNS Bypass"
+            BlockReason.QUARANTINE -> "Quarantined App"
+            else -> attribution?.category
+        }
         dao.insertTrafficLogWithRollingCleanup(
             TrafficLogEntity(
                 appName = appName,
@@ -106,7 +135,9 @@ class LeakCordonRepository(
                 domain = domain,
                 queryType = queryType,
                 isBlocked = isBlocked,
-                blockReason = blockReason.name
+                blockReason = blockReason.name,
+                companyName = attribution?.company,
+                trackerCategory = attribution?.category ?: fallbackCategory
             )
         )
         if (isBlocked && packageName != "system") {
@@ -139,6 +170,7 @@ class LeakCordonRepository(
         packageName: String = "com.leakcordon.probe"
     ): DomainVerdict = withContext(Dispatchers.IO) {
         val settings = preferences.getSnapshot()
+        val bundle = getLocalRuleBundle()
         val ruleEngine = createRuleEngine()
         val customRules = dao.getCustomDomainRulesOnce()
         val trimmed = domainOrIpInput.trim()
@@ -157,6 +189,7 @@ class LeakCordonRepository(
             DnsPacketParser.buildSinkholeDnsResponse(parsed, zeroIpAnswer = true)
         }
 
+        val attribution = bundle.lookupAttribution(verdict.domain)
         dao.insertTrafficLogWithRollingCleanup(
             TrafficLogEntity(
                 appName = appName,
@@ -164,7 +197,9 @@ class LeakCordonRepository(
                 domain = verdict.domain,
                 queryType = if (verdict.blockReason == BlockReason.IP_AD_RANGE) "RAW_IP" else (parsed?.qTypeName ?: "A"),
                 isBlocked = verdict.blocked,
-                blockReason = verdict.blockReason.name
+                blockReason = verdict.blockReason.name,
+                companyName = attribution?.company,
+                trackerCategory = attribution?.category
             )
         )
         preferences.incrementTrafficCounters(blocked = verdict.blocked)

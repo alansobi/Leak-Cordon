@@ -215,6 +215,26 @@ class LeakCordonEnginesTest {
         assertTrue("dns.quad9.net" in parsed.dohDomains)
         assertTrue("omtrdc.net" in parsed.cnameRoots)
         assertEquals(1, parsed.cidrRanges.size)
+
+        val trackerJson = """
+            {
+              "app-measurement.com": { "company": "Google Analytics", "category": "Analytics" },
+              "graph.facebook.com": { "company": "Meta", "category": "Fingerprinting" },
+              "log.byteoversea.com": { "company": "ByteDance", "category": "Telemetry" }
+            }
+        """.trimIndent()
+        val companies = AssetRuleLoader.parseTrackerCompaniesJson(ByteArrayInputStream(trackerJson.toByteArray()))
+        val bundle = LocalRuleBundle(trackerCompanies = companies)
+        val metaAttr = bundle.lookupAttribution("edge.graph.facebook.com")
+        assertNotNull(metaAttr)
+        assertEquals("Meta", metaAttr!!.company)
+        assertEquals("Fingerprinting", metaAttr.category)
+
+        val defaultRule = AppRuleEntity(packageName = "com.demo.app", appName = "Demo")
+        assertTrue(defaultRule.allowWifi)
+        assertTrue(defaultRule.allowMobileData)
+        assertFalse(defaultRule.blockWhenScreenOff)
+        assertFalse(defaultRule.isQuarantined)
     }
 
     @Test
@@ -228,13 +248,17 @@ class LeakCordonEnginesTest {
                 domain = "ads.inmobi.com",
                 queryType = "A",
                 isBlocked = true,
-                blockReason = BlockReason.HOST_BLOCK.name
+                blockReason = BlockReason.HOST_BLOCK.name,
+                companyName = "InMobi",
+                trackerCategory = "Ad Network"
             )
         )
         val csv = TrafficLogExporter.buildCsvContent(logs)
-        assertTrue(csv.contains("id,timestamp_epoch_ms,timestamp_iso"))
+        assertTrue(csv.contains("id,timestamp_epoch_ms,timestamp_iso,app_name,package_name,domain,query_type,is_blocked,block_reason,company_name,tracker_category"))
         assertTrue(csv.contains("\"ads.inmobi.com\""))
         assertTrue(csv.contains("\"HOST_BLOCK\""))
+        assertTrue(csv.contains("\"InMobi\""))
+        assertTrue(csv.contains("\"Ad Network\""))
 
         val pcap = TrafficLogExporter.buildPcapBytes(logs)
         assertTrue(pcap.size > 24 + 16)

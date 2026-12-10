@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         CustomDomainRuleEntity::class,
         SanitizedLinkEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

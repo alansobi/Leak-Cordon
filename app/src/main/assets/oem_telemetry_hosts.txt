@@ -1,0 +1,72 @@
+# Leak Cordon - 100% Local OEM Bloatware & Manufacturer Telemetry Hosts
+# Format: 0.0.0.0 <domain>
+# System OTA updates, device security patches, and account authentication domains are intentionally excluded.
+
+# === XIAOMI / MIUI / HYPEROS ===
+0.0.0.0 tracking.miui.com
+0.0.0.0 tracking.intl.miui.com
+0.0.0.0 tracking.rus.miui.com
+0.0.0.0 data.mistat.xiaomi.com
+0.0.0.0 data.mistat.intl.xiaomi.com
+0.0.0.0 data.mistat.rus.xiaomi.com
+0.0.0.0 sdkconfig.ad.xiaomi.com
+0.0.0.0 sdkconfig.ad.intl.xiaomi.com
+0.0.0.0 ad.xiaomi.com
+0.0.0.0 ad.intl.xiaomi.com
+0.0.0.0 zeus.ad.xiaomi.com
+0.0.0.0 globalapi.ad.xiaomi.com
+0.0.0.0 new.api.ad.xiaomi.com
+0.0.0.0 logupdate.avlyun.sec.miui.com
+0.0.0.0 msa-api.miui.com
+
+# === OPPO / COLOROS / HEYTAP ===
+0.0.0.0 adx.ads.oppomobile.com
+0.0.0.0 ck.ads.oppomobile.com
+0.0.0.0 data.ads.oppomobile.com
+0.0.0.0 g1.ads.oppomobile.com
+0.0.0.0 bdapi-in-ads.oppomobile.com
+0.0.0.0 bdapi-ads.oppomobile.com
+0.0.0.0 httpdns.push.oppomobile.com
+0.0.0.0 adsfs.oppomobile.com
+0.0.0.0 i.flow.browser.oppomobile.com
+0.0.0.0 crash.heytapmobi.com
+0.0.0.0 datax.heytapmobi.com
+0.0.0.0 ads.heytapmobi.com
+
+# === VIVO / FUNTOUCHOS / IQOO ===
+0.0.0.0 adreq.vivo.com.cn
+0.0.0.0 adsdk.vivo.com.cn
+0.0.0.0 stsdk.vivo.com.cn
+0.0.0.0 vcardsdk.vivo.com.cn
+0.0.0.0 browser-api.vivo.com.cn
+0.0.0.0 onrt-stsdk.vivo.com.cn
+0.0.0.0 monitor-stsdk.vivo.com.cn
+0.0.0.0 adlog.vivo.com.cn
+
+# === ONEPLUS / OXYGENOS ===
+0.0.0.0 open.oneplus.net
+0.0.0.0 analytics.oneplus.cn
+0.0.0.0 click.oneplus.cn
+0.0.0.0 telemetry-sdk.oneplus.com
+0.0.0.0 bugreport.oneplus.com
+0.0.0.0 cloud-telemetry.oneplus.net
+
+# === SAMSUNG (Non-OTA Ad & Metrics Telemetry Only) ===
+0.0.0.0 samsungads.com
+0.0.0.0 config.samsungads.com
+0.0.0.0 events.samsungads.com
+0.0.0.0 metrics.samsung.com
+0.0.0.0 smetrics.samsung.com
+0.0.0.0 nmetrics.samsung.com
+0.0.0.0 analytics.samsungknox.com
+0.0.0.0 dqa.samsung.com
+0.0.0.0 mobileanalytics.samsung.com
+0.0.0.0 lcprd1.samsungcloudsolution.net
+
+# === REALME ===
+0.0.0.0 iot-eu-logser.realme.com
+0.0.0.0 iot-logser.realme.com
+0.0.0.0 ads-in.realme.com
+0.0.0.0 telemetry.realme.com
+0.0.0.0 bdapi-in-ads.realmemobile.com
+0.0.0.0 adx-in.realmemobile.com
