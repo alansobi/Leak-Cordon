@@ -10,8 +10,10 @@
     <string name="screen_guard_channel_name">Screen Share Security Alerts</string>
     <string name="screen_guard_channel_desc">Warns locally when screen casting or virtual displays are active during banking sessions.</string>
     <string name="screen_guard_alert_title">Screen Sharing Detected</string>
-    <string name="nav_cordon">Cordon</string>
+    <string name="nav_shield">Shield</string>
+    <string name="nav_inspector">Inspector</string>
     <string name="nav_apps">Apps</string>
-    <string name="nav_telemetry">Telemetry</string>
-    <string name="nav_sanitizer">Sanitizer</string>
+    <string name="nav_tools">Tools</string>
+    <string name="export_share_title">Share Leak Cordon Export</string>
+    <string name="sanitizer_copied_toast">Clean link copied to clipboard</string>
 </resources>

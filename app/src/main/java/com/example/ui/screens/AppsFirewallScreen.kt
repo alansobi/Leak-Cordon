@@ -54,7 +54,6 @@ import com.example.ui.AppFilterTab
 import com.example.ui.MainUiState
 import com.example.ui.theme.CordonAmber
 import com.example.ui.theme.CordonCrimson
-import com.example.ui.theme.CordonEmerald
 import com.example.ui.theme.CordonObsidian
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -65,7 +64,6 @@ fun AppsFirewallScreen(
     onSelectFilter: (AppFilterTab) -> Unit,
     onSetBypassForBanking: (String, Boolean) -> Unit,
     onSetInternetBlocked: (String, Boolean) -> Unit,
-    onSetAdBlockEnabled: (String, Boolean) -> Unit,
     onRefreshApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -78,7 +76,6 @@ fun AppsFirewallScreen(
             val matchesTab = when (state.appFilterTab) {
                 AppFilterTab.ALL -> true
                 AppFilterTab.BANKING -> app.isBypassedForBanking
-                AppFilterTab.ADBLOCK -> app.isAdBlockEnabled && !app.isBypassedForBanking
                 AppFilterTab.BLOCKED -> app.isInternetBlocked
             }
             matchesQuery && matchesTab
@@ -180,8 +177,7 @@ fun AppsFirewallScreen(
                     AppFirewallCard(
                         app = app,
                         onSetBypass = { onSetBypassForBanking(app.packageName, it) },
-                        onSetInternetBlocked = { onSetInternetBlocked(app.packageName, it) },
-                        onSetAdBlock = { onSetAdBlockEnabled(app.packageName, it) }
+                        onSetInternetBlocked = { onSetInternetBlocked(app.packageName, it) }
                     )
                 }
             }
@@ -193,8 +189,7 @@ fun AppsFirewallScreen(
 private fun AppFirewallCard(
     app: AppRuleEntity,
     onSetBypass: (Boolean) -> Unit,
-    onSetInternetBlocked: (Boolean) -> Unit,
-    onSetAdBlock: (Boolean) -> Unit
+    onSetInternetBlocked: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val appIconBitmap = remember(app.packageName) {
@@ -214,7 +209,7 @@ private fun AppFirewallCard(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -272,7 +267,7 @@ private fun AppFirewallCard(
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
-                                        text = "BYPASS",
+                                        text = "BANKING",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = CordonAmber,
                                         fontWeight = FontWeight.Bold
@@ -290,54 +285,28 @@ private fun AppFirewallCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                if (app.blockedCount > 0) {
-                    Surface(
-                        color = CordonCrimson.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text(
-                            text = "${app.blockedCount} blocked",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CordonCrimson,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                CompactAppToggle(
-                    label = "Ad Block",
-                    checked = app.isAdBlockEnabled,
-                    accent = CordonEmerald,
-                    onCheckedChange = onSetAdBlock,
-                    testTag = "app_adblock_${app.packageName}"
-                )
-                CompactAppToggle(
-                    label = "Bank Bypass",
-                    checked = app.isBypassedForBanking,
-                    accent = CordonAmber,
-                    onCheckedChange = onSetBypass,
-                    testTag = "app_bypass_${app.packageName}"
-                )
-                CompactAppToggle(
-                    label = "Block Net",
-                    checked = app.isInternetBlocked,
-                    accent = CordonCrimson,
-                    onCheckedChange = onSetInternetBlocked,
-                    testTag = "app_block_${app.packageName}"
-                )
-            }
+            AppRuleSwitchRow(
+                label = "Direct Bypass (Banking/Smooth Mode)",
+                checked = app.isBypassedForBanking,
+                accent = CordonAmber,
+                onCheckedChange = onSetBypass,
+                testTag = "app_bypass_${app.packageName}"
+            )
+            AppRuleSwitchRow(
+                label = "Block All Internet",
+                checked = app.isInternetBlocked,
+                accent = CordonCrimson,
+                onCheckedChange = onSetInternetBlocked,
+                testTag = "app_block_${app.packageName}"
+            )
         }
     }
 }
 
 @Composable
-private fun CompactAppToggle(
+private fun AppRuleSwitchRow(
     label: String,
     checked: Boolean,
     accent: Color,
@@ -345,14 +314,17 @@ private fun CompactAppToggle(
     testTag: String
 ) {
     Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.minimumInteractiveComponentSize()
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant
+            style = MaterialTheme.typography.bodySmall,
+            color = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
         )
         Switch(
             checked = checked,

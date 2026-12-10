@@ -25,8 +25,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AssistChip
@@ -53,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.CustomDomainRuleEntity
 import com.example.data.SanitizedLinkEntity
 import com.example.ui.MainUiState
 import com.example.ui.theme.CordonAmber
@@ -63,13 +68,18 @@ import com.example.ui.theme.JetBrainsMonoFamily
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SanitizerScreen(
+fun ToolsScreen(
     state: MainUiState,
+    onAddCustomRule: (String, String) -> Unit,
+    onRemoveCustomRule: (String) -> Unit,
     onSanitizeLink: (String) -> Unit,
-    onClearHistory: () -> Unit,
+    onClearSanitizerHistory: () -> Unit,
+    onExportCsv: () -> Unit,
+    onExportPcap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var ruleInput by remember { mutableStateOf("") }
     var urlInput by remember { mutableStateOf("") }
     var copiedBanner by remember { mutableStateOf(false) }
 
@@ -79,6 +89,95 @@ fun SanitizerScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // 1. Custom Domain & Regex Pattern Editor
+        item {
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "CUSTOM DOMAIN & REGEX RULE EDITOR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Enter exact domains, wildcards (*.ads.com), or regex:^ad[0-9]+\\.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = ruleInput,
+                        onValueChange = { ruleInput = it },
+                        singleLine = true,
+                        label = { Text("Domain, wildcard, or regex:pattern") },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_rule_domain_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (ruleInput.isNotBlank()) {
+                                    onAddCustomRule(ruleInput, "BLOCK")
+                                    ruleInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CordonCrimson,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("custom_rule_block_button")
+                        ) {
+                            Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Block Rule")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (ruleInput.isNotBlank()) {
+                                    onAddCustomRule(ruleInput, "ALLOW")
+                                    ruleInput = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("custom_rule_allow_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Whitelist")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.customDomainRules.isNotEmpty()) {
+            items(state.customDomainRules, key = { "rule_${it.domain}" }) { rule ->
+                CustomRuleCard(
+                    rule = rule,
+                    onDelete = { onRemoveCustomRule(rule.domain) }
+                )
+            }
+        }
+
+        // 2. Inline URL Sanitizer
         item {
             Surface(
                 modifier = Modifier
@@ -98,25 +197,25 @@ fun SanitizerScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(CordonEmerald.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LinkOff,
-                                contentDescription = "Link Hygiene Vault",
+                                contentDescription = "URL Sanitizer",
                                 tint = CordonEmerald
                             )
                         }
                         Column {
                             Text(
-                                text = "Link Hygiene Sanitizer",
+                                text = "URL Sanitizer",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Strip UTM, fbclid, gclid, igshid, and affiliate trackers locally or via Android Share Sheet",
+                                text = "Strip utm_*, fbclid, gclid, igshid, si & ref tracking tags locally",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -131,7 +230,7 @@ fun SanitizerScreen(
                         },
                         minLines = 2,
                         maxLines = 4,
-                        label = { Text("Paste tracking URL or shared text") },
+                        label = { Text("Paste tracking link or shared text") },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -144,12 +243,12 @@ fun SanitizerScreen(
                     ) {
                         AssistChip(
                             onClick = {
-                                val sample = "https://example.com/article?id=42&utm_source=newsletter&utm_medium=email&fbclid=IwAR3xYz9&mc_eid=ab12cd"
+                                val sample = "https://example.com/news?id=42&utm_source=social&fbclid=IwAR3xYz9&igshid=ab12&mc_eid=ff01"
                                 urlInput = sample
                                 copiedBanner = false
                                 onSanitizeLink(sample)
                             },
-                            label = { Text("Test Sample Tracker URL") },
+                            label = { Text("Test Sample Tracking Link") },
                             modifier = Modifier.testTag("sanitizer_sample_chip")
                         )
                     }
@@ -170,7 +269,7 @@ fun SanitizerScreen(
                     ) {
                         Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.size(8.dp))
-                        Text("Strip Tracking Parameters")
+                        Text("Clean Link")
                     }
 
                     AnimatedVisibility(visible = state.lastSanitizeResult != null) {
@@ -186,9 +285,9 @@ fun SanitizerScreen(
                             ) {
                                 Text(
                                     text = if (result.strippedParams.isNotEmpty()) {
-                                        "Removed ${result.strippedParams.size} tracker(s): ${result.strippedParams.joinToString(", ")}"
+                                        "Stripped ${result.strippedParams.size} tag(s): ${result.strippedParams.joinToString(", ")}"
                                     } else {
-                                        "Zero tracking parameters found"
+                                        "Zero tracking tags detected"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (result.strippedParams.isNotEmpty()) CordonEmerald else CordonAmber
@@ -217,7 +316,7 @@ fun SanitizerScreen(
                                         Text(if (copiedBanner) "Copied" else "Copy")
                                     }
                                     OutlinedButton(
-                                        onClick = { shareText(context, result.cleanUrl) },
+                                        onClick = { sharePlainText(context, result.cleanUrl) },
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
@@ -235,53 +334,88 @@ fun SanitizerScreen(
             }
         }
 
+        // 3. Export Local Audit Logs (.CSV / .PCAP)
         item {
-            Row(
+            Surface(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer
             ) {
-                Text(
-                    text = "SANITIZED VAULT (${state.sanitizedLinks.size})",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (state.sanitizedLinks.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "EXPORT LOCAL AUDIT LOGS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Export the latest 2,500 Room traffic records to Downloads/LeakCordon as CSV or Wireshark-compatible PCAP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onExportCsv,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_csv_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Export .CSV")
+                        }
+                        OutlinedButton(
+                            onClick = onExportPcap,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_pcap_button")
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text("Export .PCAP")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.sanitizedLinks.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 840.dp)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "SANITIZED LINK HISTORY (${state.sanitizedLinks.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     TextButton(
-                        onClick = onClearHistory,
+                        onClick = onClearSanitizerHistory,
                         modifier = Modifier.testTag("clear_sanitizer_history_button")
                     ) {
                         Text("Clear")
                     }
                 }
             }
-        }
 
-        if (state.sanitizedLinks.isEmpty()) {
-            item {
-                Surface(
-                    modifier = Modifier
-                        .widthIn(max = 840.dp)
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer
-                ) {
-                    Text(
-                        text = "Links cleaned here or via Android's Share -> Clean Link with Leak Cordon will appear in your local vault.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(20.dp)
-                    )
-                }
-            }
-        } else {
-            items(state.sanitizedLinks, key = { it.id }) { item ->
-                SanitizedHistoryCard(
-                    item = item,
-                    onCopy = { copyToClipboard(context, item.cleanUrl) }
+            items(state.sanitizedLinks, key = { "link_${it.id}" }) { link ->
+                SanitizedHistoryRow(
+                    item = link,
+                    onCopy = { copyToClipboard(context, link.cleanUrl) }
                 )
             }
         }
@@ -289,7 +423,59 @@ fun SanitizerScreen(
 }
 
 @Composable
-private fun SanitizedHistoryCard(
+private fun CustomRuleCard(
+    rule: CustomDomainRuleEntity,
+    onDelete: () -> Unit
+) {
+    val color = if (rule.ruleType == "BLOCK") CordonCrimson else CordonEmerald
+    Surface(
+        modifier = Modifier
+            .widthIn(max = 840.dp)
+            .fillMaxWidth()
+            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = color.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = rule.ruleType,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = color,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            Text(
+                text = rule.domain,
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("delete_rule_${rule.domain}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete custom rule ${rule.domain}"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SanitizedHistoryRow(
     item: SanitizedLinkEntity,
     onCopy: () -> Unit
 ) {
@@ -297,8 +483,8 @@ private fun SanitizedHistoryCard(
         modifier = Modifier
             .widthIn(max = 840.dp)
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer
     ) {
         Row(
@@ -345,7 +531,7 @@ private fun copyToClipboard(context: Context, text: String) {
     cm.setPrimaryClip(ClipData.newPlainText("Clean URL", text))
 }
 
-private fun shareText(context: Context, text: String) {
+private fun sharePlainText(context: Context, text: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)

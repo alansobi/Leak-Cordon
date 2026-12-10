@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Display
 import androidx.core.app.NotificationCompat
+import com.example.FirewallApplication
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,7 @@ data class ScreenGuardStatus(
 class ScreenGuardDetector(private val context: Context) {
 
     companion object {
-        private const val ALERT_CHANNEL_ID = "leak_cordon_screen_guard"
+        private const val ALERT_CHANNEL_ID = FirewallApplication.CHANNEL_ID_SCREEN_GUARD
         private const val ALERT_NOTIFICATION_ID = 2002
 
         fun isSuspiciousVirtualDisplay(display: Display): Boolean {

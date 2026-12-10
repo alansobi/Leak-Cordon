@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="leak_cordon_external_exports"
+        path="Download/LeakCordon/" />
+    <files-path
+        name="leak_cordon_internal_exports"
+        path="LeakCordon/" />
+    <cache-path
+        name="leak_cordon_cache_exports"
+        path="exports/" />
+</paths>

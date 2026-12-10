@@ -76,7 +76,7 @@ class RuleEngine(
             }
         }
 
-        // Custom user overrides always win
+        // Custom user overrides always win (supports exact domain, wildcard, or regex:pattern)
         val customMatch = findMatchingCustomRule(normalized, customRules)
         if (customMatch != null) {
             return if (customMatch.ruleType == "ALLOW") {
@@ -271,8 +271,23 @@ class RuleEngine(
         val exact = rules.firstOrNull { it.domain.lowercase() == domain }
         if (exact != null) return exact
         return rules.firstOrNull { rule ->
-            val ruleDomain = rule.domain.lowercase().trimStart('*', '.')
-            domain == ruleDomain || domain.endsWith(".$ruleDomain")
+            val raw = rule.domain.trim()
+            when {
+                raw.startsWith("regex:", ignoreCase = true) -> {
+                    val pattern = raw.substringAfter(':').trim()
+                    runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(domain) }
+                        .getOrDefault(false)
+                }
+                raw.contains('*') -> {
+                    val escapedParts = raw.lowercase().split('*').joinToString(".*") { Regex.escape(it) }
+                    val regexStr = "^$escapedParts$"
+                    runCatching { Regex(regexStr).matches(domain) }.getOrDefault(false)
+                }
+                else -> {
+                    val ruleDomain = raw.lowercase().trimStart('.')
+                    domain == ruleDomain || domain.endsWith(".$ruleDomain")
+                }
+            }
         }
     }
 

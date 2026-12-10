@@ -64,6 +64,18 @@ interface FirewallDao {
     @Query("SELECT COUNT(*) FROM traffic_logs WHERE isBlocked = 1")
     fun observeBlockedTrafficCount(): Flow<Int>
 
+    @Query(
+        "SELECT COUNT(*) FROM traffic_logs WHERE isBlocked = 1 AND " +
+            "blockReason IN ('HOST_BLOCK', 'REGEX_AD_PATTERN', 'IP_AD_RANGE')"
+    )
+    fun observeAdsBlockedCount(): Flow<Int>
+
+    @Query(
+        "SELECT COUNT(*) FROM traffic_logs WHERE isBlocked = 1 AND " +
+            "blockReason IN ('CNAME_CLOAK', 'DOH_LEAK', 'APP_FIREWALL', 'CUSTOM_RULE')"
+    )
+    fun observeLeaksStoppedCount(): Flow<Int>
+
     @Query("SELECT COUNT(*) FROM traffic_logs")
     fun observeTotalTrafficCount(): Flow<Int>
 

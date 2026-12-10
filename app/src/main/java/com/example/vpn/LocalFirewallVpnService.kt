@@ -19,6 +19,7 @@ import android.os.PowerManager
 import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.FirewallApplication
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AppRuleEntity
@@ -51,7 +52,7 @@ class LocalFirewallVpnService : VpnService() {
         const val ACTION_STOP = "com.leakcordon.firewall.ACTION_STOP"
         const val ACTION_RELOAD = "com.leakcordon.firewall.ACTION_RELOAD"
 
-        private const val CHANNEL_ID = "leak_cordon_vpn_channel"
+        private const val CHANNEL_ID = FirewallApplication.CHANNEL_ID_VPN
         private const val NOTIFICATION_ID = 1001
         private const val TUN_IPV4 = "10.111.222.1"
         private const val VIRTUAL_DNS_V4 = "10.111.222.2"

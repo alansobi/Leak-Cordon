@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
@@ -19,12 +20,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,10 +36,16 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -57,8 +64,8 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.CordonDashboardScreen
-import com.example.ui.screens.SanitizerScreen
-import com.example.ui.screens.TelemetryScreen
+import com.example.ui.screens.InspectorScreen
+import com.example.ui.screens.ToolsScreen
 import com.example.ui.theme.CordonEmerald
 import com.example.ui.theme.LeakCordonTheme
 
@@ -68,11 +75,18 @@ private sealed class CordonDestination(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    data object Cordon : CordonDestination(
-        route = "cordon",
-        labelRes = R.string.nav_cordon,
+    data object Shield : CordonDestination(
+        route = "shield",
+        labelRes = R.string.nav_shield,
         selectedIcon = Icons.Rounded.Shield,
         unselectedIcon = Icons.Outlined.Shield
+    )
+
+    data object Inspector : CordonDestination(
+        route = "inspector",
+        labelRes = R.string.nav_inspector,
+        selectedIcon = Icons.Rounded.Dns,
+        unselectedIcon = Icons.Outlined.Dns
     )
 
     data object Apps : CordonDestination(
@@ -82,18 +96,11 @@ private sealed class CordonDestination(
         unselectedIcon = Icons.Outlined.Apps
     )
 
-    data object Telemetry : CordonDestination(
-        route = "telemetry",
-        labelRes = R.string.nav_telemetry,
-        selectedIcon = Icons.Rounded.Dns,
-        unselectedIcon = Icons.Outlined.Dns
-    )
-
-    data object Sanitizer : CordonDestination(
-        route = "sanitizer",
-        labelRes = R.string.nav_sanitizer,
-        selectedIcon = Icons.Rounded.LinkOff,
-        unselectedIcon = Icons.Outlined.LinkOff
+    data object Tools : CordonDestination(
+        route = "tools",
+        labelRes = R.string.nav_tools,
+        selectedIcon = Icons.Rounded.Build,
+        unselectedIcon = Icons.Outlined.Build
     )
 }
 
@@ -118,7 +125,30 @@ private fun LeakCordonAppShell(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: CordonDestination.Cordon.route
+    val currentRoute = backStackEntry?.destination?.route ?: CordonDestination.Shield.route
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiState.exportOutcome) {
+        val outcome = uiState.exportOutcome ?: return@LaunchedEffect
+        val shareUri = outcome.fileInfo?.contentUri?.takeIf { it.scheme == "content" }
+        val result = snackbarHostState.showSnackbar(
+            message = outcome.message,
+            actionLabel = if (shareUri != null) "Share" else null,
+            withDismissAction = true,
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed && shareUri != null) {
+            runCatching {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = outcome.fileInfo.mimeType
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share Leak Cordon Export"))
+            }
+        }
+        viewModel.dismissExportMessage()
+    }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -159,10 +189,10 @@ private fun LeakCordonAppShell(
     }
 
     val destinations = listOf(
-        CordonDestination.Cordon,
+        CordonDestination.Shield,
+        CordonDestination.Inspector,
         CordonDestination.Apps,
-        CordonDestination.Telemetry,
-        CordonDestination.Sanitizer
+        CordonDestination.Tools
     )
 
     val navigateTo: (CordonDestination) -> Unit = { dest ->
@@ -180,6 +210,7 @@ private fun LeakCordonAppShell(
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 CenterAlignedTopAppBar(
                     title = {
@@ -251,10 +282,10 @@ private fun LeakCordonAppShell(
 
                 NavHost(
                     navController = navController,
-                    startDestination = CordonDestination.Cordon.route,
+                    startDestination = CordonDestination.Shield.route,
                     modifier = Modifier.weight(1f)
                 ) {
-                    composable(CordonDestination.Cordon.route) {
+                    composable(CordonDestination.Shield.route) {
                         CordonDashboardScreen(
                             state = uiState,
                             onToggleVpn = { enable ->
@@ -269,6 +300,14 @@ private fun LeakCordonAppShell(
                             onProbeDomain = viewModel::probeDomain
                         )
                     }
+                    composable(CordonDestination.Inspector.route) {
+                        InspectorScreen(
+                            state = uiState,
+                            onSelectFilter = viewModel::selectTelemetryFilter,
+                            onAddCustomRule = viewModel::addCustomDomainRule,
+                            onClearLogs = viewModel::clearTrafficLogs
+                        )
+                    }
                     composable(CordonDestination.Apps.route) {
                         AppsFirewallScreen(
                             state = uiState,
@@ -276,27 +315,18 @@ private fun LeakCordonAppShell(
                             onSelectFilter = viewModel::selectAppFilter,
                             onSetBypassForBanking = viewModel::setBypassForBanking,
                             onSetInternetBlocked = viewModel::setInternetBlocked,
-                            onSetAdBlockEnabled = viewModel::setAdBlockEnabled,
                             onRefreshApps = viewModel::refreshInstalledApps
                         )
                     }
-                    composable(CordonDestination.Telemetry.route) {
-                        TelemetryScreen(
+                    composable(CordonDestination.Tools.route) {
+                        ToolsScreen(
                             state = uiState,
-                            onSelectFilter = viewModel::selectTelemetryFilter,
                             onAddCustomRule = viewModel::addCustomDomainRule,
                             onRemoveCustomRule = viewModel::removeCustomDomainRule,
-                            onClearLogs = viewModel::clearTrafficLogs,
-                            onExportCsv = viewModel::exportLogsCsv,
-                            onExportPcap = viewModel::exportLogsPcap,
-                            onDismissExportMessage = viewModel::dismissExportMessage
-                        )
-                    }
-                    composable(CordonDestination.Sanitizer.route) {
-                        SanitizerScreen(
-                            state = uiState,
                             onSanitizeLink = viewModel::sanitizeLink,
-                            onClearHistory = viewModel::clearSanitizedLinks
+                            onClearSanitizerHistory = viewModel::clearSanitizedLinks,
+                            onExportCsv = viewModel::exportLogsCsv,
+                            onExportPcap = viewModel::exportLogsPcap
                         )
                     }
                 }

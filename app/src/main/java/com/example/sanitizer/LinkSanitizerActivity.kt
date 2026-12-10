@@ -5,11 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,9 +24,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -52,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,6 +79,14 @@ class LinkSanitizerActivity : ComponentActivity() {
         val sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val repository = LeakCordonRepository(applicationContext)
 
+        fun copyCleanUrl(cleanUrl: String, showToast: Boolean = true) {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("Sanitized URL", cleanUrl))
+            if (showToast) {
+                Toast.makeText(this, "Clean link copied to clipboard", Toast.LENGTH_SHORT).show()
+            }
+        }
+
         setContent {
             LeakCordonTheme(darkTheme = true, dynamicColor = false) {
                 var result by remember { mutableStateOf(LinkSanitizerEngine.sanitizeTextOrUrl(sharedText)) }
@@ -80,7 +94,12 @@ class LinkSanitizerActivity : ComponentActivity() {
 
                 LaunchedEffect(sharedText) {
                     if (sharedText.isNotBlank()) {
-                        result = repository.sanitizeAndSaveLink(sharedText)
+                        val savedResult = repository.sanitizeAndSaveLink(sharedText)
+                        result = savedResult
+                        if (savedResult != null && !copied) {
+                            copyCleanUrl(savedResult.cleanUrl, showToast = true)
+                            copied = true
+                        }
                     }
                 }
 
@@ -89,8 +108,7 @@ class LinkSanitizerActivity : ComponentActivity() {
                     result = result,
                     copied = copied,
                     onCopy = { clean ->
-                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("Sanitized URL", clean))
+                        copyCleanUrl(clean, showToast = true)
                         copied = true
                     },
                     onShareClean = { clean ->
@@ -117,33 +135,53 @@ private fun SanitizerShareSheetScreen(
     onShareClean: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
+            .background(Color.Black.copy(alpha = 0.52f))
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+                onClick = onClose
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+        contentAlignment = Alignment.BottomCenter
     ) {
         Surface(
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 600.dp)
                 .fillMaxWidth()
+                .clickable(
+                    indication = null,
+                    interactionSource = remember { MutableInteractionSource() },
+                    onClick = {}
+                )
                 .border(
                     width = 1.dp,
                     color = MaterialTheme.colorScheme.outlineVariant,
-                    shape = RoundedCornerShape(24.dp)
+                    shape = sheetShape
                 ),
-            shape = RoundedCornerShape(24.dp),
+            shape = sheetShape,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            tonalElevation = 4.dp
+            tonalElevation = 8.dp
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.outlineVariant)
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -204,6 +242,7 @@ private fun SanitizerShareSheetScreen(
                         onClick = onClose,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(48.dp)
                             .testTag("sanitizer_activity_done_button")
                     ) {
                         Text("Close")
@@ -229,9 +268,9 @@ private fun SanitizerShareSheetScreen(
                             )
                             Text(
                                 text = if (result.strippedParams.isNotEmpty()) {
-                                    "Stripped ${result.strippedParams.size} tracking parameter(s) locally"
+                                    "Stripped ${result.strippedParams.size} tracker(s) & copied clean link"
                                 } else {
-                                    "Link is already clean — zero tracking parameters detected"
+                                    "Link already clean & copied to clipboard"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = badgeColor
@@ -334,7 +373,7 @@ private fun SanitizerShareSheetScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.size(8.dp))
-                            Text("Share")
+                            Text("Share Clean Link")
                         }
                     }
                 }

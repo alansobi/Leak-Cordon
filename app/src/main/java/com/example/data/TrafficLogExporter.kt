@@ -2,9 +2,11 @@ package com.example.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import com.example.engine.DnsPacketParser
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -18,7 +20,9 @@ import java.util.Locale
 data class ExportedFileInfo(
     val fileName: String,
     val displayLocation: String,
-    val exportedCount: Int
+    val exportedCount: Int,
+    val mimeType: String = "text/csv",
+    val contentUri: Uri? = null
 )
 
 object TrafficLogExporter {
@@ -30,26 +34,26 @@ object TrafficLogExporter {
         runCatching {
             val fileName = "leak_cordon_logs_${fileTimestampFormat.format(Date())}.csv"
             val csvBytes = buildCsvContent(logs).toByteArray(StandardCharsets.UTF_8)
-            val location = writeBytesToDownloads(
+            val (location, uri) = writeBytesToDownloads(
                 context = context,
                 fileName = fileName,
                 mimeType = "text/csv",
                 bytes = csvBytes
             )
-            ExportedFileInfo(fileName, location, logs.size)
+            ExportedFileInfo(fileName, location, logs.size, "text/csv", uri)
         }
 
     fun exportPcapToDownloads(context: Context, logs: List<TrafficLogEntity>): Result<ExportedFileInfo> =
         runCatching {
             val fileName = "leak_cordon_capture_${fileTimestampFormat.format(Date())}.pcap"
             val pcapBytes = buildPcapBytes(logs)
-            val location = writeBytesToDownloads(
+            val (location, uri) = writeBytesToDownloads(
                 context = context,
                 fileName = fileName,
                 mimeType = "application/vnd.tcpdump.pcap",
                 bytes = pcapBytes
             )
-            ExportedFileInfo(fileName, location, logs.size)
+            ExportedFileInfo(fileName, location, logs.size, "application/vnd.tcpdump.pcap", uri)
         }
 
     fun buildCsvContent(logs: List<TrafficLogEntity>): String {
@@ -71,26 +75,20 @@ object TrafficLogExporter {
         return sb.toString()
     }
 
-    /**
-     * Builds a valid libpcap (LINKTYPE_ETHERNET = 1) binary capture containing synthetic
-     * Ethernet + IPv4 + UDP + DNS frames reconstructed from local TrafficLogEntity entries.
-     */
     fun buildPcapBytes(logs: List<TrafficLogEntity>): ByteArray {
         val out = ByteArrayOutputStream()
 
-        // 24-byte libpcap global header (little-endian magic 0xA1B2C3D4)
         val globalHeader = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(0xA1B2C3D4.toInt())
-            putShort(2.toShort()) // version_major
-            putShort(4.toShort()) // version_minor
-            putInt(0)             // thiszone
-            putInt(0)             // sigfigs
-            putInt(65535)         // snaplen
-            putInt(1)             // network = LINKTYPE_ETHERNET
+            putShort(2.toShort())
+            putShort(4.toShort())
+            putInt(0)
+            putInt(0)
+            putInt(65535)
+            putInt(1)
         }.array()
         out.write(globalHeader)
 
-        // Minimal 14-byte Ethernet header (EtherType 0x0800 IPv4)
         val ethHeader = byteArrayOf(
             0x02, 0x00, 0x00, 0x00, 0x00, 0x02,
             0x02, 0x00, 0x00, 0x00, 0x00, 0x01,
@@ -141,7 +139,7 @@ object TrafficLogExporter {
         fileName: String,
         mimeType: String,
         bytes: ByteArray
-    ): String {
+    ): Pair<String, Uri?> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -160,7 +158,7 @@ object TrafficLogExporter {
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            return "Downloads/LeakCordon/$fileName"
+            return "Downloads/LeakCordon/$fileName" to uri
         } else {
             val dir = File(
                 context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
@@ -169,7 +167,10 @@ object TrafficLogExporter {
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, fileName)
             file.writeBytes(bytes)
-            return file.absolutePath
+            val contentUri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull()
+            return file.absolutePath to contentUri
         }
     }
 }

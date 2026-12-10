@@ -130,6 +130,21 @@ class LeakCordonEnginesTest {
             customRules = listOf(CustomDomainRuleEntity(domain = "doubleclick.net", ruleType = "ALLOW"))
         )
         assertFalse(overridden.blocked)
+
+        // Custom regex: and wildcard BLOCK overrides
+        val customRegexBlocked = engine.evaluateDomain(
+            rawDomain = "promo-banner-99.example.org",
+            customRules = listOf(CustomDomainRuleEntity(domain = "regex:.*banner-[0-9]+.*", ruleType = "BLOCK"))
+        )
+        assertTrue(customRegexBlocked.blocked)
+        assertEquals(BlockReason.CUSTOM_RULE, customRegexBlocked.blockReason)
+
+        val customWildcardBlocked = engine.evaluateDomain(
+            rawDomain = "ads-eu.partner.io",
+            customRules = listOf(CustomDomainRuleEntity(domain = "*.partner.io", ruleType = "BLOCK"))
+        )
+        assertTrue(customWildcardBlocked.blocked)
+        assertEquals(BlockReason.CUSTOM_RULE, customWildcardBlocked.blockReason)
     }
 
     @Test

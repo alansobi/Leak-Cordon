@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.FirewallApplication
 import com.example.data.AppDatabase
 import com.example.data.AppRuleEntity
 import com.example.data.BlockReason
@@ -12,7 +13,6 @@ import com.example.data.TrafficLogEntity
 import com.example.data.TrafficLogExporter
 import com.example.data.prefs.FirewallPreferences
 import com.example.data.prefs.FirewallSettings
-import com.example.engine.AssetRuleLoader
 import com.example.engine.BankingBypassManager
 import com.example.engine.DnsPacketParser
 import com.example.engine.DomainVerdict
@@ -34,14 +34,16 @@ class LeakCordonRepository(
     val appRulesFlow: Flow<List<AppRuleEntity>> = dao.observeAppRules()
     val recentTrafficLogsFlow: Flow<List<TrafficLogEntity>> = dao.observeRecentTrafficLogs()
     val blockedTrafficCountFlow: Flow<Int> = dao.observeBlockedTrafficCount()
+    val adsBlockedCountFlow: Flow<Int> = dao.observeAdsBlockedCount()
+    val leaksStoppedCountFlow: Flow<Int> = dao.observeLeaksStoppedCount()
     val totalTrafficCountFlow: Flow<Int> = dao.observeTotalTrafficCount()
     val customDomainRulesFlow: Flow<List<CustomDomainRuleEntity>> = dao.observeCustomDomainRules()
     val sanitizedLinksFlow: Flow<List<SanitizedLinkEntity>> = dao.observeSanitizedLinks()
     val totalStrippedParamsFlow: Flow<Int> = dao.observeTotalStrippedParams()
 
-    fun getLocalRuleBundle(): LocalRuleBundle = AssetRuleLoader.loadFromAssets(context)
+    fun getLocalRuleBundle(): LocalRuleBundle = FirewallApplication.getRuleBundle(context)
 
-    fun createRuleEngine(): RuleEngine = RuleEngine(getLocalRuleBundle())
+    fun createRuleEngine(): RuleEngine = FirewallApplication.getRuleEngine(context)
 
     suspend fun syncInstalledApps() = withContext(Dispatchers.IO) {
         val scanned = BankingBypassManager.scanInstalledApps(context)

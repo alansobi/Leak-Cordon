@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import androidx.core.content.ContextCompat
 import com.example.data.prefs.FirewallPreferences
 import com.example.vpn.LocalFirewallVpnService
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +31,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     val serviceIntent = Intent(appContext, LocalFirewallVpnService::class.java).apply {
                         this.action = LocalFirewallVpnService.ACTION_START
                     }
-                    appContext.startForegroundService(serviceIntent)
+                    runCatching {
+                        ContextCompat.startForegroundService(appContext, serviceIntent)
+                    }
                 }
             } finally {
                 pendingResult.finish()

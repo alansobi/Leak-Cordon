@@ -32,11 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AdsClick
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.GppGood
-import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -51,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -100,7 +99,6 @@ fun CordonDashboardScreen(
 ) {
     val isActive = state.settings.vpnCurrentlyRunning
     val safeModeActive = state.settings.isPaymentSafeModeCurrentlyActive()
-    val bankingBypassCount = state.appRules.count { it.isBypassedForBanking }
     val bundle = state.ruleBundle
 
     var probeText by remember { mutableStateOf("googleads.g.doubleclick.net") }
@@ -139,7 +137,7 @@ fun CordonDashboardScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Detected: ${state.screenGuardStatus.activeDisplayNames.joinToString(", ")}. Avoid opening banking/UPI apps until casting stops.",
+                                text = "Detected: ${state.screenGuardStatus.activeDisplayNames.joinToString(", ")}. Pause casting before UPI or banking actions.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -150,12 +148,13 @@ fun CordonDashboardScreen(
         }
 
         item {
-            CordonHeroCard(
+            ShieldHeroCard(
                 isActive = isActive,
                 paymentSafeMode = safeModeActive,
                 totalRulesCount = bundle.totalRuleCount + state.customDomainRules.size,
                 whitelistCount = bundle.essentialWhitelist.size,
-                onToggleVpn = onToggleVpn
+                onToggleVpn = onToggleVpn,
+                onTogglePaymentSafeMode = { onTogglePaymentBypass(!safeModeActive) }
             )
         }
 
@@ -163,6 +162,7 @@ fun CordonDashboardScreen(
             ZeroCloudAssuranceStrip()
         }
 
+        // Live Split Counters from Room DB: Ads Blocked vs. Trackers & Leaks Stopped
         item {
             Row(
                 modifier = Modifier
@@ -171,71 +171,23 @@ fun CordonDashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MetricTile(
-                    title = "Trackers Blocked",
-                    value = state.blockedTrafficCount.toString(),
-                    accent = CordonCrimson,
-                    icon = Icons.Rounded.Block,
-                    modifier = Modifier.weight(1f)
-                )
-                MetricTile(
-                    title = "DNS Inspected",
-                    value = state.totalTrafficCount.toString(),
-                    accent = CordonCyan,
-                    icon = Icons.Rounded.Dns,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MetricTile(
-                    title = "Banking Bypass",
-                    value = bankingBypassCount.toString(),
+                    title = "Ads Blocked",
+                    value = state.adsBlockedCount.toString(),
                     accent = CordonAmber,
-                    icon = Icons.Rounded.AccountBalance,
-                    modifier = Modifier.weight(1f)
+                    icon = Icons.Rounded.AdsClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("metric_ads_blocked")
                 )
                 MetricTile(
-                    title = "Params Stripped",
-                    value = state.totalStrippedParams.toString(),
-                    accent = CordonEmerald,
-                    icon = Icons.Rounded.LinkOff,
-                    modifier = Modifier.weight(1f)
+                    title = "Trackers & Leaks Stopped",
+                    value = state.leaksStoppedCount.toString(),
+                    accent = CordonCrimson,
+                    icon = Icons.Rounded.Shield,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("metric_leaks_stopped")
                 )
-            }
-        }
-
-        item {
-            Surface(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth()
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp)),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "4-LAYER ON-DEVICE RULE ENGINE",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${bundle.blockedHosts.size} Hosts · ${bundle.regexAdPatterns.size} Regex · ${bundle.cnameCloakRoots.size} CNAME Roots · ${bundle.cidrAdRanges.size} Ad CIDRs · ${bundle.dohLeakDomains.size} DoH Leaks",
-                        fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CordonEmerald
-                    )
-                }
             }
         }
 
@@ -253,12 +205,30 @@ fun CordonDashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "PROTECTION CONTROLS",
+                        text = "LOCAL SHIELD CONTROLS",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(4.dp))
 
+                    CordonToggleRow(
+                        title = "Aggressive Ad-Regex & IP Blocking",
+                        subtitle = "Match rotating ad subdomains, CNAME cloaks & direct ad CIDRs locally",
+                        icon = Icons.Rounded.Security,
+                        accent = CordonEmerald,
+                        checked = state.settings.strictTrackerBlocking,
+                        onCheckedChange = onToggleStrictBlocking,
+                        testTag = "toggle_strict_blocking"
+                    )
+                    CordonToggleRow(
+                        title = "Strict Screen-Off Lockdown",
+                        subtitle = "Block background telemetry & analytics beacons while screen is off",
+                        icon = Icons.Rounded.Bedtime,
+                        accent = CordonCrimson,
+                        checked = state.settings.screenOffLockdownEnabled,
+                        onCheckedChange = onToggleScreenOffLockdown,
+                        testTag = "toggle_screen_off_lockdown"
+                    )
                     CordonToggleRow(
                         title = "Banking Auto-Bypass",
                         subtitle = "Keep UPI, banking & DigiLocker apps outside VPN tunnel",
@@ -269,40 +239,13 @@ fun CordonDashboardScreen(
                         testTag = "toggle_banking_auto_bypass"
                     )
                     CordonToggleRow(
-                        title = "Payment Safe Mode (3m)",
-                        subtitle = "Pause strict background rules for 3m while keeping phishing blocked",
-                        icon = Icons.Rounded.Payments,
-                        accent = CordonAmber,
-                        checked = safeModeActive,
-                        onCheckedChange = onTogglePaymentBypass,
-                        testTag = "toggle_payment_bypass"
-                    )
-                    CordonToggleRow(
                         title = "Block DoT / DoH Ad-Bypass",
-                        subtitle = "Block port 853 & direct public DNS bypass IPs used by ad SDKs",
+                        subtitle = "Block port 853 & direct public DNS IPs used by ad SDKs",
                         icon = Icons.Rounded.Shield,
                         accent = CordonCyan,
                         checked = state.settings.blockDoHBypassEnabled,
                         onCheckedChange = onToggleBlockDoHBypass,
                         testTag = "toggle_block_doh_bypass"
-                    )
-                    CordonToggleRow(
-                        title = "Regex & Subdomain Blocking",
-                        subtitle = "Match rotating ad subdomains & CNAME cloaks locally",
-                        icon = Icons.Rounded.Security,
-                        accent = CordonEmerald,
-                        checked = state.settings.strictTrackerBlocking,
-                        onCheckedChange = onToggleStrictBlocking,
-                        testTag = "toggle_strict_blocking"
-                    )
-                    CordonToggleRow(
-                        title = "Strict Screen-Off Lockdown",
-                        subtitle = "Block background telemetry & analytics beacons when screen is off",
-                        icon = Icons.Rounded.Bedtime,
-                        accent = CordonCrimson,
-                        checked = state.settings.screenOffLockdownEnabled,
-                        onCheckedChange = onToggleScreenOffLockdown,
-                        testTag = "toggle_screen_off_lockdown"
                     )
                     CordonToggleRow(
                         title = "Restore Cordon on Boot",
@@ -336,7 +279,7 @@ fun CordonDashboardScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Radar,
-                            contentDescription = "Local DNS & CIDR Probe",
+                            contentDescription = "Local 4-Layer Wire Probe",
                             tint = CordonCyan
                         )
                         Column {
@@ -450,12 +393,13 @@ fun CordonDashboardScreen(
 }
 
 @Composable
-private fun CordonHeroCard(
+private fun ShieldHeroCard(
     isActive: Boolean,
     paymentSafeMode: Boolean,
     totalRulesCount: Int,
     whitelistCount: Int,
-    onToggleVpn: (Boolean) -> Unit
+    onToggleVpn: (Boolean) -> Unit,
+    onTogglePaymentSafeMode: () -> Unit
 ) {
     val accentColor by animateColorAsState(
         targetValue = when {
@@ -465,6 +409,12 @@ private fun CordonHeroCard(
         },
         label = "cordonAccent"
     )
+
+    val statusText = when {
+        isActive && paymentSafeMode -> "Payment Safe Mode"
+        isActive -> "Protected"
+        else -> "Paused"
+    }
 
     val infiniteTransition = rememberInfiniteTransition(label = "radarSweep")
     val sweepAngle by infiniteTransition.animateFloat(
@@ -506,11 +456,11 @@ private fun CordonHeroCard(
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(132.dp)
+                        .size(134.dp)
                         .clip(CircleShape)
                         .clickable { onToggleVpn(!isActive) }
                         .testTag("vpn_shield_orb_button"),
@@ -554,16 +504,16 @@ private fun CordonHeroCard(
 
                     Box(
                         modifier = Modifier
-                            .size(74.dp)
+                            .size(76.dp)
                             .clip(CircleShape)
                             .background(accentColor.copy(alpha = if (isActive) 0.22f else 0.10f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isActive) Icons.Rounded.GppGood else Icons.Rounded.PowerSettingsNew,
-                            contentDescription = if (isActive) "Disable Leak Cordon" else "Enable Leak Cordon",
+                            contentDescription = if (isActive) "Pause Leak Cordon" else "Activate Leak Cordon",
                             tint = accentColor,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(38.dp)
                         )
                     }
                 }
@@ -572,23 +522,25 @@ private fun CordonHeroCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Surface(
+                        color = accentColor.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = statusText.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accentColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                     Text(
-                        text = when {
-                            isActive && paymentSafeMode -> "CORDON ACTIVE · PAYMENT SAFE MODE (3M)"
-                            isActive -> "CORDON ENGAGED"
-                            else -> "CORDON STANDBY"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accentColor,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = if (isActive) "Local Tunnel Protecting Device" else "Zero-Cloud Privacy Firewall",
+                        text = if (isActive) "Zero-Cloud Shield Active" else "Local Firewall Standby",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "$totalRulesCount block rules · $whitelistCount essential OS/UPI safelist entries",
+                        text = "$totalRulesCount block rules · $whitelistCount OS/UPI safelist entries",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -613,7 +565,29 @@ private fun CordonHeroCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isActive) "Pause Local Firewall" else "Engage Local Firewall",
+                        text = if (isActive) "Pause Shield" else "Activate Shield",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onTogglePaymentSafeMode,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("payment_safe_mode_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Payments,
+                        contentDescription = null,
+                        tint = CordonAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (paymentSafeMode) "End 3-Min Payment Safe Mode" else "3-Min Payment Safe Mode",
+                        color = CordonAmber,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -681,7 +655,8 @@ private fun MetricTile(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
                 )
                 Icon(
                     imageVector = icon,
