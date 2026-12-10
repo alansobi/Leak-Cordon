@@ -26,14 +26,15 @@ import kotlinx.coroutines.launch
 
 enum class AppFilterTab(val label: String) {
     ALL("All Apps"),
+    QUARANTINED("Quarantined"),
     BANKING("Banking & UPI"),
     BLOCKED("Internet Blocked")
 }
 
 enum class TelemetryFilterTab(val label: String) {
     ALL("All"),
-    ADS("Ads Blocked"),
-    LEAKS("Leaks Blocked"),
+    ADS("Blocked Ads"),
+    LEAKS("Trackers & OEM"),
     ALLOWED("Allowed")
 }
 
@@ -249,6 +250,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setQuarantined(packageName: String, quarantined: Boolean) {
         viewModelScope.launch {
             repository.setQuarantined(packageName, quarantined)
+            if (!quarantined) {
+                repository.setAllowWifi(packageName, true)
+                repository.setAllowMobileData(packageName, true)
+                repository.setInternetBlocked(packageName, false)
+            }
             reloadVpnIfRunning()
         }
     }
@@ -306,6 +312,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.preferences.setProtectionMode(mode)
             if (mode == com.example.data.prefs.ProtectionMode.STRICT_LOCKDOWN) {
                 com.example.FirewallApplication.setOemTelemetryEnabled(getApplication(), true)
+                repository.preferences.setOemTelemetryBlockingEnabled(true)
             }
             reloadVpnIfRunning()
         }

@@ -93,6 +93,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Inline notification actions (Allow Internet / Keep Blocked) for quarantined apps -->
+        <receiver
+            android:name=".receiver.QuarantineActionReceiver"
+            android:exported="false" />
+
         <!-- Scoped FileProvider for exporting CSV/PCAP logs safely without FileUriExposedException -->
         <provider
             android:name="androidx.core.content.FileProvider"

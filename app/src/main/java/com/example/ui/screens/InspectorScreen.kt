@@ -1,10 +1,17 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -33,6 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,11 +137,11 @@ fun InspectorScreen(
                         modifier = Modifier.size(42.dp)
                     )
                     Text(
-                        text = "No live traffic logs yet",
+                        text = "No matching traffic logs yet",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Activate the Shield or run a Wire Probe on the Shield tab to inspect DNS & IP verdicts.",
+                        text = "Activate the Shield or run a Wire Probe on the Shield tab to inspect live attribution & verdicts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -155,13 +166,27 @@ fun InspectorScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InspectorLogCard(
     log: TrafficLogEntity,
     onBlockDomain: () -> Unit,
     onWhitelistDomain: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appIconBitmap = remember(log.packageName) {
+        if (log.packageName.isBlank() || log.packageName == "probe.local") {
+            null
+        } else {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(log.packageName)
+                inspectorDrawableToBitmap(drawable)
+            }.getOrNull()
+        }
+    }
+
     val isAdBlocked = log.isBlocked && log.blockReason in AD_BLOCK_REASONS
+    val isOemBlocked = log.isBlocked && log.blockReason == BlockReason.OEM_TELEMETRY.name
     val statusLabel: String
     val statusColor: Color
     val statusIcon = when {
@@ -175,6 +200,11 @@ private fun InspectorLogCard(
             statusColor = CordonAmber
             Icons.Rounded.Block
         }
+        isOemBlocked -> {
+            statusLabel = "OEM BLOCKED"
+            statusColor = CordonCrimson
+            Icons.Rounded.WarningAmber
+        }
         else -> {
             statusLabel = "LEAK BLOCKED"
             statusColor = CordonCrimson
@@ -187,7 +217,29 @@ private fun InspectorLogCard(
             BlockReason.REGEX_AD_PATTERN.name -> "REGEX_AD"
             BlockReason.IP_AD_RANGE.name -> "IP_AD_DROP"
             BlockReason.DOH_LEAK.name -> "DOH_BYPASS"
+            BlockReason.OEM_TELEMETRY.name -> "OEM_TELEMETRY"
             else -> log.blockReason
+        }
+    }
+
+    val attributionLabel = remember(log.companyName, log.trackerCategory, log.blockReason) {
+        val company = log.companyName?.takeIf { it.isNotBlank() }
+        val category = log.trackerCategory?.takeIf { it.isNotBlank() }
+        when {
+            company != null && category != null -> "$company • $category"
+            company != null -> company
+            category != null -> category
+            log.blockReason == BlockReason.OEM_TELEMETRY.name -> "OEM Telemetry"
+            else -> null
+        }
+    }
+
+    val attributionColor = remember(log.trackerCategory, isOemBlocked) {
+        val cat = log.trackerCategory?.lowercase().orEmpty()
+        when {
+            isOemBlocked || "telemetry" in cat || "fingerprint" in cat -> CordonCrimson
+            "ad" in cat || "analytics" in cat -> CordonAmber
+            else -> CordonCyan
         }
     }
 
@@ -214,29 +266,51 @@ private fun InspectorLogCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(statusColor.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = statusIcon,
-                            contentDescription = statusLabel,
-                            tint = statusColor,
-                            modifier = Modifier.size(16.dp)
+                    if (appIconBitmap != null) {
+                        Image(
+                            bitmap = appIconBitmap,
+                            contentDescription = "${log.appName} icon",
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(statusColor.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = statusIcon,
+                                contentDescription = statusLabel,
+                                tint = statusColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
-                    Text(
-                        text = log.appName,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = log.appName,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (log.packageName.isNotBlank() && log.packageName != log.appName) {
+                            Text(
+                                text = log.packageName,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 Surface(
@@ -267,10 +341,40 @@ private fun InspectorLogCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (attributionLabel != null) {
+                        Surface(
+                            color = attributionColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.testTag("inspector_attribution_${log.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Business,
+                                    contentDescription = "Tracker Attribution",
+                                    tint = attributionColor,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = attributionLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = attributionColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     Surface(
                         color = CordonCyan.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(6.dp)
@@ -279,13 +383,14 @@ private fun InspectorLogCard(
                             text = reasonBadgeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = CordonCyan,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
                     }
                     Text(
                         text = "${log.queryType} · $timeText",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }
 
@@ -306,4 +411,17 @@ private fun InspectorLogCard(
             }
         }
     }
+}
+
+private fun inspectorDrawableToBitmap(drawable: Drawable): ImageBitmap {
+    if (drawable is BitmapDrawable && drawable.bitmap != null) {
+        return drawable.bitmap.asImageBitmap()
+    }
+    val width = drawable.intrinsicWidth.coerceAtLeast(48)
+    val height = drawable.intrinsicHeight.coerceAtLeast(48)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    drawable.setBounds(0, 0, canvas.width, canvas.height)
+    drawable.draw(canvas)
+    return bitmap.asImageBitmap()
 }

@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -61,6 +63,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.AppFilterTab
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.CordonDashboardScreen
@@ -205,6 +208,10 @@ private fun LeakCordonAppShell(
         }
     }
 
+    val quarantinedCount = remember(uiState.appRules) {
+        uiState.appRules.count { it.isQuarantined }
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
@@ -238,10 +245,19 @@ private fun LeakCordonAppShell(
                                 selected = selected,
                                 onClick = { navigateTo(dest) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = label
-                                    )
+                                    if (dest == CordonDestination.Apps && quarantinedCount > 0) {
+                                        BadgedBox(badge = { Badge { Text(quarantinedCount.toString()) } }) {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = label
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = label
+                                        )
+                                    }
                                 },
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("nav_bar_${dest.route}")
@@ -267,11 +283,20 @@ private fun LeakCordonAppShell(
                                 selected = selected,
                                 onClick = { navigateTo(dest) },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = label,
-                                        tint = if (selected) CordonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    val iconContent: @Composable () -> Unit = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = label,
+                                            tint = if (selected) CordonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (dest == CordonDestination.Apps && quarantinedCount > 0) {
+                                        BadgedBox(badge = { Badge { Text(quarantinedCount.toString()) } }) {
+                                            iconContent()
+                                        }
+                                    } else {
+                                        iconContent()
+                                    }
                                 },
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("nav_rail_${dest.route}")
@@ -297,6 +322,12 @@ private fun LeakCordonAppShell(
                             onToggleScreenOffLockdown = viewModel::toggleScreenOffLockdown,
                             onToggleBlockDoHBypass = viewModel::toggleBlockDoHBypass,
                             onToggleStartOnBoot = viewModel::toggleStartOnBoot,
+                            onToggleOemTelemetryBlocking = viewModel::toggleOemTelemetryBlocking,
+                            onSetProtectionMode = viewModel::setProtectionMode,
+                            onReviewQuarantined = {
+                                viewModel.selectAppFilter(AppFilterTab.QUARANTINED)
+                                navigateTo(CordonDestination.Apps)
+                            },
                             onProbeDomain = viewModel::probeDomain
                         )
                     }
@@ -315,6 +346,10 @@ private fun LeakCordonAppShell(
                             onSelectFilter = viewModel::selectAppFilter,
                             onSetBypassForBanking = viewModel::setBypassForBanking,
                             onSetInternetBlocked = viewModel::setInternetBlocked,
+                            onSetAllowWifi = viewModel::setAllowWifi,
+                            onSetAllowMobileData = viewModel::setAllowMobileData,
+                            onSetBlockWhenScreenOff = viewModel::setBlockWhenScreenOff,
+                            onSetQuarantined = viewModel::setQuarantined,
                             onRefreshApps = viewModel::refreshInstalledApps
                         )
                     }

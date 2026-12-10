@@ -35,57 +35,19 @@ class PackageAddedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        if (action != Intent.ACTION_PACKAGE_ADDED) return
+        if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+
         val appContext = context.applicationContext
+        val packageName = intent.data?.schemeSpecificPart?.takeIf { it.isNotBlank() } ?: return
+        if (packageName == appContext.packageName) return
 
-        when (action) {
-            Intent.ACTION_PACKAGE_ADDED -> {
-                if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
-                val packageName = intent.data?.schemeSpecificPart?.takeIf { it.isNotBlank() } ?: return
-                if (packageName == appContext.packageName) return
-
-                val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        handleNewPackageInstalled(appContext, packageName)
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }
-            }
-
-            ACTION_QUARANTINE_ALLOW -> {
-                val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return
-                val notifId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, packageName.hashCode())
-                val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        val dao = AppDatabase.getInstance(appContext).firewallDao()
-                        dao.updateQuarantined(packageName, quarantined = false)
-                        dao.updateAllowWifi(packageName, allowWifi = true)
-                        dao.updateAllowMobileData(packageName, allowMobileData = true)
-                        cancelNotification(appContext, notifId)
-                        reloadVpnIfRunning(appContext)
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }
-            }
-
-            ACTION_QUARANTINE_KEEP_BLOCKED -> {
-                val packageName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: return
-                val notifId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, packageName.hashCode())
-                val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        val dao = AppDatabase.getInstance(appContext).firewallDao()
-                        dao.updateQuarantined(packageName, quarantined = true)
-                        dao.updateAllowWifi(packageName, allowWifi = false)
-                        dao.updateAllowMobileData(packageName, allowMobileData = false)
-                        cancelNotification(appContext, notifId)
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                handleNewPackageInstalled(appContext, packageName)
+            } finally {
+                pendingResult.finish()
             }
         }
     }
@@ -174,7 +136,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
         val allowIntent = PendingIntent.getBroadcast(
             context,
             notifId + 1,
-            Intent(context, PackageAddedReceiver::class.java).apply {
+            Intent(context, QuarantineActionReceiver::class.java).apply {
                 action = ACTION_QUARANTINE_ALLOW
                 putExtra(EXTRA_PACKAGE_NAME, packageName)
                 putExtra(EXTRA_NOTIFICATION_ID, notifId)
@@ -185,7 +147,7 @@ class PackageAddedReceiver : BroadcastReceiver() {
         val keepBlockedIntent = PendingIntent.getBroadcast(
             context,
             notifId + 2,
-            Intent(context, PackageAddedReceiver::class.java).apply {
+            Intent(context, QuarantineActionReceiver::class.java).apply {
                 action = ACTION_QUARANTINE_KEEP_BLOCKED
                 putExtra(EXTRA_PACKAGE_NAME, packageName)
                 putExtra(EXTRA_NOTIFICATION_ID, notifId)
@@ -207,10 +169,5 @@ class PackageAddedReceiver : BroadcastReceiver() {
             .build()
 
         runCatching { manager.notify(notifId, notification) }
-    }
-
-    private fun cancelNotification(context: Context, notifId: Int) {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        runCatching { manager.cancel(notifId) }
     }
 }
