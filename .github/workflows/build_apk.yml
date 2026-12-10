@@ -2,10 +2,15 @@ name: Build Leak Cordon Debug APK
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -16,25 +21,63 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
-          cache: 'gradle'
+          distribution: "temurin"
+          java-version: "17"
+          cache: "gradle"
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x ./gradlew
+      - name: Bootstrap Gradle Wrapper if missing & grant execute permission
+        shell: bash
+        run: |
+          if [ ! -f "./gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            GRADLE_VERSION="9.3.1"
+            if [ -f "gradle/wrapper/gradle-wrapper.properties" ]; then
+              PARSED=$(sed -n 's/.*gradle-\([0-9.]*\)-.*\.zip/\1/p' gradle/wrapper/gradle-wrapper.properties | head -n1)
+              if [ -n "$PARSED" ]; then
+                GRADLE_VERSION="$PARSED"
+              fi
+            fi
+            echo "Gradle wrapper missing; bootstrapping Gradle ${GRADLE_VERSION}..."
+            curl -sSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+            unzip -q -o /tmp/gradle.zip -d /tmp/gradle-bin
+            "/tmp/gradle-bin/gradle-${GRADLE_VERSION}/bin/gradle" wrapper --gradle-version "${GRADLE_VERSION}"
+            rm -rf /tmp/gradle.zip /tmp/gradle-bin
+          fi
+          chmod +x ./gradlew
 
-      - name: Run unit tests
+      - name: Ensure debug.keystore exists for debugConfig signing
+        shell: bash
+        run: |
+          if [ ! -f "debug.keystore" ]; then
+            if [ -f "debug.keystore.base64" ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace --info --no-daemon
+
+      - name: Run Local Unit Tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
-
-      - name: Assemble Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: leak-cordon-debug-apk
+          name: LeakCordon-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 30
+
+      - name: Create or Update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true

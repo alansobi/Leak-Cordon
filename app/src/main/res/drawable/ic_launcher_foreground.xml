@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/leak_cordon_icon_1796894691748"
+        android:drawable="@drawable/leak_cordon_app_icon"
         android:gravity="center" />
 </layer-list>
