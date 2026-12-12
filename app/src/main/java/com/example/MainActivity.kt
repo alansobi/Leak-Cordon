@@ -12,12 +12,27 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Build
@@ -29,26 +44,35 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -67,20 +91,23 @@ import com.example.ui.AppFilterTab
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.CordonDashboardScreen
+import com.example.ui.screens.CordonSplashScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.ToolsScreen
-import com.example.ui.theme.CordonEmerald
 import com.example.ui.theme.LeakCordonTheme
+import kotlinx.coroutines.delay
 
 private sealed class CordonDestination(
     val route: String,
     val labelRes: Int,
+    val headerTitle: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
     data object Shield : CordonDestination(
         route = "shield",
         labelRes = R.string.nav_shield,
+        headerTitle = "Leak Cordon",
         selectedIcon = Icons.Rounded.Shield,
         unselectedIcon = Icons.Outlined.Shield
     )
@@ -88,6 +115,7 @@ private sealed class CordonDestination(
     data object Inspector : CordonDestination(
         route = "inspector",
         labelRes = R.string.nav_inspector,
+        headerTitle = "Inspector",
         selectedIcon = Icons.Rounded.Dns,
         unselectedIcon = Icons.Outlined.Dns
     )
@@ -95,6 +123,7 @@ private sealed class CordonDestination(
     data object Apps : CordonDestination(
         route = "apps",
         labelRes = R.string.nav_apps,
+        headerTitle = "App Firewall",
         selectedIcon = Icons.Rounded.Apps,
         unselectedIcon = Icons.Outlined.Apps
     )
@@ -102,6 +131,7 @@ private sealed class CordonDestination(
     data object Tools : CordonDestination(
         route = "tools",
         labelRes = R.string.nav_tools,
+        headerTitle = "Privacy Tools",
         selectedIcon = Icons.Rounded.Build,
         unselectedIcon = Icons.Outlined.Build
     )
@@ -113,7 +143,43 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             LeakCordonTheme(darkTheme = true, dynamicColor = false) {
-                LeakCordonAppShell()
+                val mainViewModel: MainViewModel = viewModel()
+                var showSplash by rememberSaveable { mutableStateOf(true) }
+
+                LaunchedEffect(showSplash) {
+                    if (showSplash) {
+                        delay(2000L)
+                        showSplash = false
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = showSplash,
+                    transitionSpec = {
+                        if (!targetState) {
+                            (fadeIn(tween(420, easing = FastOutSlowInEasing)) +
+                                scaleIn(
+                                    initialScale = 0.98f,
+                                    animationSpec = tween(420, easing = FastOutSlowInEasing)
+                                )).togetherWith(
+                                fadeOut(tween(360, easing = FastOutSlowInEasing)) +
+                                    scaleOut(
+                                        targetScale = 1.03f,
+                                        animationSpec = tween(360, easing = FastOutSlowInEasing)
+                                    )
+                            )
+                        } else {
+                            fadeIn(tween(200)).togetherWith(fadeOut(tween(200)))
+                        }
+                    },
+                    label = "splashTransition"
+                ) { isSplashVisible ->
+                    if (isSplashVisible) {
+                        CordonSplashScreen()
+                    } else {
+                        LeakCordonAppShell(viewModel = mainViewModel)
+                    }
+                }
             }
         }
     }
@@ -196,12 +262,18 @@ private fun LeakCordonAppShell(
         }
     }
 
-    val destinations = listOf(
-        CordonDestination.Shield,
-        CordonDestination.Inspector,
-        CordonDestination.Apps,
-        CordonDestination.Tools
-    )
+    val destinations = remember {
+        listOf(
+            CordonDestination.Shield,
+            CordonDestination.Inspector,
+            CordonDestination.Apps,
+            CordonDestination.Tools
+        )
+    }
+
+    val currentDestination = remember(currentRoute) {
+        destinations.firstOrNull { it.route == currentRoute } ?: CordonDestination.Shield
+    }
 
     val navigateTo: (CordonDestination) -> Unit = { dest ->
         navController.navigate(dest.route) {
@@ -217,22 +289,66 @@ private fun LeakCordonAppShell(
         uiState.appRules.count { it.isQuarantined }
     }
 
+    val isActive = uiState.settings.vpnCurrentlyRunning
+    val safeMode = uiState.settings.isPaymentSafeModeCurrentlyActive()
+    val statusColor by animateColorAsState(
+        targetValue = when {
+            isActive && safeMode -> MaterialTheme.colorScheme.tertiary
+            isActive -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        label = "topBarStatusColor"
+    )
+    val statusLabel = when {
+        isActive && safeMode -> "Safe Mode"
+        isActive -> "Protected"
+        else -> "Paused"
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 600.dp
 
         Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = WindowInsets(0),
+            containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
-                CenterAlignedTopAppBar(
+                TopAppBar(
                     title = {
                         Text(
-                            text = stringResource(R.string.app_name),
+                            text = currentDestination.headerTitle,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                     },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    actions = {
+                        Surface(
+                            onClick = { navigateTo(CordonDestination.Shield) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = statusColor.copy(alpha = 0.12f),
+                            modifier = Modifier.padding(end = 16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor)
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.background,
                         titleContentColor = MaterialTheme.colorScheme.onBackground
                     )
@@ -240,33 +356,62 @@ private fun LeakCordonAppShell(
             },
             bottomBar = {
                 if (!useNavigationRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        destinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            val label = stringResource(dest.labelRes)
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest) },
-                                icon = {
-                                    if (dest == CordonDestination.Apps && quarantinedCount > 0) {
-                                        BadgedBox(badge = { Badge { Text(quarantinedCount.toString()) } }) {
+                    Column {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 0.dp
+                        ) {
+                            destinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val label = stringResource(dest.labelRes)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTo(dest) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    icon = {
+                                        if (dest == CordonDestination.Apps && quarantinedCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.tertiary,
+                                                        contentColor = MaterialTheme.colorScheme.onTertiary
+                                                    ) {
+                                                        Text(quarantinedCount.toString())
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = label
+                                                )
+                                            }
+                                        } else {
                                             Icon(
                                                 imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                 contentDescription = label
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = label
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                                         )
-                                    }
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("nav_bar_${dest.route}")
-                            )
+                                    },
+                                    modifier = Modifier.testTag("nav_bar_${dest.route}")
+                                )
+                            }
                         }
                     }
                 }
@@ -279,7 +424,7 @@ private fun LeakCordonAppShell(
             ) {
                 if (useNavigationRail) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
                         destinations.forEach { dest ->
                             val selected = currentRoute == dest.route
@@ -287,16 +432,31 @@ private fun LeakCordonAppShell(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateTo(dest) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 icon = {
                                     val iconContent: @Composable () -> Unit = {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = label,
-                                            tint = if (selected) CordonEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                            contentDescription = label
                                         )
                                     }
                                     if (dest == CordonDestination.Apps && quarantinedCount > 0) {
-                                        BadgedBox(badge = { Badge { Text(quarantinedCount.toString()) } }) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(
+                                                    containerColor = MaterialTheme.colorScheme.tertiary,
+                                                    contentColor = MaterialTheme.colorScheme.onTertiary
+                                                ) {
+                                                    Text(quarantinedCount.toString())
+                                                }
+                                            }
+                                        ) {
                                             iconContent()
                                         }
                                     } else {
@@ -313,6 +473,26 @@ private fun LeakCordonAppShell(
                 NavHost(
                     navController = navController,
                     startDestination = CordonDestination.Shield.route,
+                    enterTransition = {
+                        fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
+                            scaleIn(
+                                initialScale = 0.985f,
+                                animationSpec = tween(240, easing = FastOutSlowInEasing)
+                            )
+                    },
+                    exitTransition = {
+                        fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
+                    },
+                    popEnterTransition = {
+                        fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
+                            scaleIn(
+                                initialScale = 0.985f,
+                                animationSpec = tween(240, easing = FastOutSlowInEasing)
+                            )
+                    },
+                    popExitTransition = {
+                        fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
+                    },
                     modifier = Modifier.weight(1f)
                 ) {
                     composable(CordonDestination.Shield.route) {

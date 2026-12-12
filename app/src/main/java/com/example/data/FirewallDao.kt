@@ -106,7 +106,7 @@ interface FirewallDao {
 
     @Query(
         "SELECT COUNT(*) FROM traffic_logs WHERE isBlocked = 1 AND " +
-            "blockReason IN ('CNAME_CLOAK', 'DOH_LEAK', 'OEM_TELEMETRY', 'QUARANTINE', 'NETWORK_POLICY', 'APP_FIREWALL', 'CUSTOM_RULE')"
+            "blockReason IN ('CNAME_CLOAK', 'DOH_LEAK', 'OEM_TELEMETRY', 'TRACKER_BLOCK', 'PHISHING_BLOCK', 'QUARANTINE', 'NETWORK_POLICY', 'APP_FIREWALL', 'CUSTOM_RULE')"
     )
     fun observeLeaksStoppedCount(): Flow<Int>
 

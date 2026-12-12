@@ -59,18 +59,23 @@ class SocketUidResolver(context: Context) {
             return SYSTEM_FALLBACK
         }
 
+        val packages = runCatching { packageManager.getPackagesForUid(uid) }.getOrNull()
         val cached = uidIdentityCache[uid]
         if (cached != null) {
-            val updatedLabel = appRuleMap[cached.packageName]?.appName
-            return if (updatedLabel != null && updatedLabel != cached.appName) {
-                cached.copy(appName = updatedLabel)
-            } else {
-                cached
+            val betterMatch = packages?.firstOrNull { it in appRuleMap }
+            if (betterMatch == null || betterMatch == cached.packageName) {
+                val updatedLabel = appRuleMap[cached.packageName]?.appName
+                return if (updatedLabel != null && updatedLabel != cached.appName) {
+                    cached.copy(appName = updatedLabel)
+                } else {
+                    cached
+                }
             }
         }
 
-        val packages = runCatching { packageManager.getPackagesForUid(uid) }.getOrNull()
-        val packageName = packages?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "uid:$uid"
+        val packageName = packages?.firstOrNull { it in appRuleMap }
+            ?: packages?.firstOrNull()?.takeIf { it.isNotBlank() }
+            ?: "uid:$uid"
         val appName = appRuleMap[packageName]?.appName ?: resolveLabel(packageName)
 
         val resolved = ResolvedSocketOwner(

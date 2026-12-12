@@ -223,6 +223,7 @@ class LeakCordonEnginesTest {
         assertFalse(safeModeAd.blocked)
         val safeModePhishing = engine.evaluateDomain("update-kyc-banking-india.com", paymentSafeMode = true)
         assertTrue(safeModePhishing.blocked)
+        assertEquals(BlockReason.PHISHING_BLOCK, safeModePhishing.blockReason)
 
         // Custom user ALLOW override
         val overridden = engine.evaluateDomain(
@@ -231,7 +232,7 @@ class LeakCordonEnginesTest {
         )
         assertFalse(overridden.blocked)
 
-        // Custom regex: and wildcard BLOCK overrides
+        // Custom regex: and wildcard BLOCK overrides (must match BOTH apex and subdomains)
         val customRegexBlocked = engine.evaluateDomain(
             rawDomain = "promo-banner-99.example.org",
             customRules = listOf(CustomDomainRuleEntity(domain = "regex:.*banner-[0-9]+.*", ruleType = "BLOCK"))
@@ -239,12 +240,64 @@ class LeakCordonEnginesTest {
         assertTrue(customRegexBlocked.blocked)
         assertEquals(BlockReason.CUSTOM_RULE, customRegexBlocked.blockReason)
 
-        val customWildcardBlocked = engine.evaluateDomain(
-            rawDomain = "ads-eu.partner.io",
-            customRules = listOf(CustomDomainRuleEntity(domain = "*.partner.io", ruleType = "BLOCK"))
+        val wildcardRule = listOf(CustomDomainRuleEntity(domain = "https://*.fast.com/", ruleType = "BLOCK"))
+        val wildcardSubBlocked = engine.evaluateDomain("sub.fast.com", customRules = wildcardRule)
+        assertTrue(wildcardSubBlocked.blocked)
+        assertEquals(BlockReason.CUSTOM_RULE, wildcardSubBlocked.blockReason)
+
+        val wildcardApexBlocked = engine.evaluateDomain("fast.com", customRules = wildcardRule)
+        assertTrue(wildcardApexBlocked.blocked)
+        assertEquals(BlockReason.CUSTOM_RULE, wildcardApexBlocked.blockReason)
+
+        // Session replay, crash analytics, phishing & regional OEM attributions
+        val attributionEngine = RuleEngine(
+            LocalRuleBundle(
+                blockedHosts = setOf("hotjar.com", "sentry.io", "doubleclick.net"),
+                oemTelemetryHosts = setOf(
+                    "tracking.miui.com",
+                    "data.mistat.india.xiaomi.com",
+                    "hicloud.com",
+                    "heytapmobi.com",
+                    "vivoglobal.com",
+                    "samsungcloudsolution.com"
+                ),
+                phishingDomains = setOf("appspot.com"),
+                trackerCompanies = mapOf(
+                    "hotjar.com" to com.example.engine.TrackerAttribution("Hotjar", "Session Replay"),
+                    "sentry.io" to com.example.engine.TrackerAttribution("Sentry", "Crash Telemetry"),
+                    "appspot.com" to com.example.engine.TrackerAttribution("AppSpot Abuse Host", "Phishing & Abuse"),
+                    "doubleclick.net" to com.example.engine.TrackerAttribution("Google DoubleClick", "Ad Network")
+                )
+            ),
+            oemTelemetryEnabledInitial = true
         )
-        assertTrue(customWildcardBlocked.blocked)
-        assertEquals(BlockReason.CUSTOM_RULE, customWildcardBlocked.blockReason)
+
+        val hotjarVerdict = attributionEngine.evaluateDomain("static.hotjar.com")
+        assertTrue(hotjarVerdict.blocked)
+        assertEquals(BlockReason.TRACKER_BLOCK, hotjarVerdict.blockReason)
+        assertEquals("Hotjar", hotjarVerdict.companyName)
+
+        val sentryVerdict = attributionEngine.evaluateDomain("o123.ingest.sentry.io")
+        assertTrue(sentryVerdict.blocked)
+        assertEquals(BlockReason.TRACKER_BLOCK, sentryVerdict.blockReason)
+        assertEquals("Sentry", sentryVerdict.companyName)
+
+        val phishingVerdict = attributionEngine.evaluateDomain("evil-login.appspot.com")
+        assertTrue(phishingVerdict.blocked)
+        assertEquals(BlockReason.PHISHING_BLOCK, phishingVerdict.blockReason)
+        assertEquals("AppSpot Abuse Host", phishingVerdict.companyName)
+
+        listOf(
+            "data.mistat.india.xiaomi.com",
+            "metrics.hicloud.com",
+            "ads.heytapmobi.com",
+            "telemetry.vivoglobal.com",
+            "push.samsungcloudsolution.com"
+        ).forEach { oemHost ->
+            val v = attributionEngine.evaluateDomain(oemHost)
+            assertTrue("Expected OEM telemetry block for $oemHost", v.blocked)
+            assertEquals(BlockReason.OEM_TELEMETRY, v.blockReason)
+        }
 
         // Company info attribution lookup (exact + parent subdomain)
         val companyInfo = engine.lookupCompanyInfo("edge.graph.facebook.com")
@@ -276,6 +329,8 @@ class LeakCordonEnginesTest {
             AppRuleEntity("com.phonepe.app", "PhonePe", isBypassedForBanking = true, isInternetBlocked = false, isAdBlockEnabled = false),
             AppRuleEntity("com.noisy.game", "Noisy Game", isBypassedForBanking = false, isInternetBlocked = true, isAdBlockEnabled = true),
             AppRuleEntity("com.wifi.only", "WifiOnly", allowWifi = true, allowMobileData = false),
+            AppRuleEntity("com.android.chrome", "Chrome", allowWifi = true, allowMobileData = false),
+            AppRuleEntity("com.google.android.googlequicksearchbox", "Google", allowWifi = true, allowMobileData = false),
             AppRuleEntity("com.sleep.block", "SleepBlock", blockWhenScreenOff = true),
             AppRuleEntity("com.fresh.install", "FreshApp", allowWifi = false, allowMobileData = false, isQuarantined = true)
         )
@@ -293,6 +348,7 @@ class LeakCordonEnginesTest {
         assertTrue("com.noisy.game" in wifiPolicy.internetBlockedPackages)
         assertTrue("com.fresh.install" in wifiPolicy.quarantinedPackages)
         assertFalse("com.wifi.only" in wifiPolicy.internetBlockedPackages)
+        assertFalse("com.android.chrome" in wifiPolicy.internetBlockedPackages)
 
         val mobileScreenOffPolicy = BankingBypassManager.buildTunnelPolicy(
             selfPackage = "com.leakcordon.firewall",
@@ -303,6 +359,8 @@ class LeakCordonEnginesTest {
             isScreenOff = true
         )
         assertTrue("com.wifi.only" in mobileScreenOffPolicy.networkPolicyBlockedPackages)
+        assertTrue("com.android.chrome" in mobileScreenOffPolicy.internetBlockedPackages)
+        assertTrue("com.google.android.googlequicksearchbox" in mobileScreenOffPolicy.internetBlockedPackages)
         assertTrue("com.sleep.block" in mobileScreenOffPolicy.networkPolicyBlockedPackages)
         // Banking app stays bypassed even when screen is off on mobile data
         assertTrue("com.phonepe.app" in mobileScreenOffPolicy.disallowedPackages)
@@ -345,12 +403,15 @@ class LeakCordonEnginesTest {
             omtrdc.net
             [CIDR_AD_RANGES]
             198.51.100.0/24
+            [PHISHING_DOMAINS]
+            appspot.com
         """.trimIndent()
         val parsed = AssetRuleLoader.parseAdPatternsFile(ByteArrayInputStream(patternsText.toByteArray()))
         assertEquals(1, parsed.regexPatterns.size)
         assertTrue("dns.quad9.net" in parsed.dohDomains)
         assertTrue("omtrdc.net" in parsed.cnameRoots)
         assertEquals(1, parsed.cidrRanges.size)
+        assertTrue("appspot.com" in parsed.phishingDomains)
 
         val trackerJson = """
             {
@@ -411,10 +472,11 @@ class LeakCordonEnginesTest {
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", result!!.cleanUrl)
         assertTrue(result.strippedParams.containsAll(listOf("si", "utm_source", "fbclid")))
 
-        val redirectUrl = "https://www.google.com/url?q=https://example.com/item?id=99%26utm_medium=social&sa=U&ved=2ah"
+        val redirectUrl = "https://www.google.com/url?q=https%3A%2F%2Fl.instagram.com%2F%3Fu%3Dhttps%253A%252F%252Fexample.com%252Fitem%253Fid%253D99%2526bqrl%253D77%2526igsh%253Dabc%2526utm_medium%253Dsocial&sa=U&ved=2ah"
         val unwrapped = LinkSanitizerEngine.sanitizeTextOrUrl(redirectUrl)
         assertNotNull(unwrapped)
         assertEquals("https://example.com/item?id=99", unwrapped!!.cleanUrl)
+        assertTrue(unwrapped.strippedParams.containsAll(listOf("redirect_wrapper", "bqrl", "igsh", "utm_medium")))
 
         val unicodeUrl = "https://shop.example/search?keywords=phone&utm_source=ig&q=café"
         val sanitizedUnicode = LinkSanitizerEngine.sanitizeTextOrUrl(unicodeUrl)

@@ -16,7 +16,7 @@ object LinkSanitizerEngine {
 
     private val exactTrackingParams = setOf(
         "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid",
-        "msclkid", "yclid", "ymclid", "igshid", "igsh", "si",
+        "msclkid", "yclid", "ymclid", "igshid", "igsh", "si", "bqrl",
         "mc_cid", "mc_eid", "mkt_tok", "wickedid", "vero_conv", "vero_id",
         "_hsenc", "_hsmi", "hsctatracking", "oly_enc_id", "oly_anon_id",
         "rb_clickid", "s_kwcid", "zanpid", "cvid", "ocid", "ncid",
@@ -123,29 +123,52 @@ object LinkSanitizerEngine {
         return SanitizeResult(trimmed, sb.toString().ifBlank { workingUrl }, stripped.distinct())
     }
 
-    private fun unwrapRedirectUrl(url: String): String? {
-        val parsed = runCatching { URI(url) }.getOrNull() ?: return null
-        val host = (parsed.host ?: "").lowercase()
-        val path = (parsed.rawPath ?: "").lowercase()
-        val query = parsed.rawQuery ?: return null
+    private val redirectTargetKeys = setOf("url", "u", "q", "redirect", "target", "dest")
 
-        val targetKey = when {
-            host.endsWith("google.com") && path == "/url" -> listOf("q", "url")
-            (host == "l.facebook.com" || host == "lm.facebook.com" || host == "l.instagram.com") -> listOf("u")
-            host == "out.reddit.com" -> listOf("url")
-            else -> return null
+    private fun unwrapRedirectUrl(url: String): String? {
+        var current = url
+        var unwrappedAny = false
+        val visited = mutableSetOf(url)
+
+        repeat(5) {
+            val next = extractSingleRedirectHop(current) ?: return if (unwrappedAny) current else null
+            if (!visited.add(next)) {
+                return if (unwrappedAny) current else null
+            }
+            current = next
+            unwrappedAny = true
+        }
+        return if (unwrappedAny) current else null
+    }
+
+    private fun extractSingleRedirectHop(url: String): String? {
+        val parsed = runCatching { URI(url) }.getOrNull()
+        val host = (parsed?.host ?: extractHostManually(url)).lowercase()
+        val path = (parsed?.rawPath ?: "").lowercase()
+        val query = parsed?.rawQuery ?: url.substringAfter('?', "").substringBefore('#').takeIf { it.isNotBlank() } ?: return null
+
+        val prioritizedKeys = when {
+            host.contains("google.") && path == "/url" -> listOf("q", "url")
+            host == "l.facebook.com" || host == "lm.facebook.com" || host == "m.facebook.com" || host == "l.instagram.com" -> listOf("u", "url")
+            host == "out.reddit.com" -> listOf("url", "u")
+            else -> listOf("url", "u", "q", "redirect", "target", "dest")
         }
 
-        for (pair in query.split('&')) {
-            val eq = pair.indexOf('=')
-            if (eq <= 0) continue
-            val k = pair.substring(0, eq).lowercase()
-            if (k in targetKey) {
-                val decoded = runCatching {
-                    URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8.name())
-                }.getOrNull()
-                if (decoded != null && (decoded.startsWith("http://") || decoded.startsWith("https://"))) {
-                    return decoded
+        val pairs = query.split('&')
+        for (preferredKey in prioritizedKeys) {
+            for (pair in pairs) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).lowercase()
+                if (key == preferredKey && key in redirectTargetKeys) {
+                    val decoded = runCatching {
+                        URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8.name())
+                    }.getOrNull()?.trim()
+                    if (decoded != null &&
+                        (decoded.startsWith("http://", ignoreCase = true) || decoded.startsWith("https://", ignoreCase = true))
+                    ) {
+                        return decoded
+                    }
                 }
             }
         }

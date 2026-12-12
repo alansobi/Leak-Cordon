@@ -12,8 +12,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.net.wifi.WifiInfo
 import android.os.Build
@@ -88,6 +90,7 @@ class LocalFirewallVpnService : VpnService() {
     private var packetLoopJob: Job? = null
     private var safeModeTimerJob: Job? = null
     private var settingsObserverJob: Job? = null
+    private var appRulesObserverJob: Job? = null
     private var customRulesObserverJob: Job? = null
     private var logConsumerJob: Job? = null
 
@@ -134,18 +137,36 @@ class LocalFirewallVpnService : VpnService() {
     @Volatile
     private var liveCustomRules: List<CustomDomainRuleEntity> = emptyList()
 
+    @Volatile
+    private var latestAppRules: List<AppRuleEntity> = emptyList()
+
+    @Volatile
+    private var latestAppRuleMap: Map<String, AppRuleEntity> = emptyMap()
+
+    @Volatile
+    private var latestAllowlistPackages: Set<String> = emptySet()
+
+    @Volatile
+    private var activePolicy: TunnelAppPolicy = TunnelAppPolicy(
+        disallowedPackages = emptySet(),
+        internetBlockedPackages = emptySet(),
+        adBlockDisabledPackages = emptySet()
+    )
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     val changed = !isScreenOff.getAndSet(true)
                     if (changed) {
+                        rebuildActivePolicySnapshot()
                         onDynamicEnvironmentChanged(rebuildTunnel = true)
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     val changed = isScreenOff.getAndSet(false)
                     if (changed) {
+                        rebuildActivePolicySnapshot()
                         onDynamicEnvironmentChanged(rebuildTunnel = true)
                     }
                 }
@@ -153,43 +174,66 @@ class LocalFirewallVpnService : VpnService() {
         }
     }
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    private val defaultNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
-            if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
+        }
 
-            val detected = classifyNetwork(networkCapabilities)
-            val previous = currentNetworkTransport.getAndSet(detected)
-            if (previous != detected) {
-                dnsCache.clear()
-                serviceScope.launch {
-                    repository.preferences.setCurrentNetworkTransport(detected.name)
-                    onDynamicEnvironmentChanged(rebuildTunnel = true)
-                }
-            }
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
         }
 
         override fun onLost(network: Network) {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
-            val activeCaps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-            if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
-            val detected = if (activeCaps != null) classifyNetwork(activeCaps) else NetworkTransportType.OTHER
-            val previous = currentNetworkTransport.getAndSet(detected)
-            if (previous != detected) {
-                dnsCache.clear()
-                serviceScope.launch {
-                    repository.preferences.setCurrentNetworkTransport(detected.name)
-                    onDynamicEnvironmentChanged(rebuildTunnel = true)
-                }
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
+        }
+    }
+
+    private val physicalNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
+        }
+
+        override fun onLost(network: Network) {
+            handlePhysicalNetworkStateChange(getSystemService(ConnectivityManager::class.java))
+        }
+    }
+
+    private fun handlePhysicalNetworkStateChange(cm: ConnectivityManager?) {
+        cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+        val detected = resolvePhysicalNetworkTransport(cm)
+        val previous = currentNetworkTransport.getAndSet(detected)
+        if (previous != detected) {
+            dnsCache.clear()
+            // Synchronously swap activePolicy before async tunnel rebuild so blocked mobile-data apps drop immediately.
+            rebuildActivePolicySnapshot()
+            serviceScope.launch {
+                runCatching { repository.preferences.setCurrentNetworkTransport(detected.name) }
+                onDynamicEnvironmentChanged(rebuildTunnel = true)
             }
         }
+    }
+
+    private fun rebuildActivePolicySnapshot(): TunnelAppPolicy {
+        val rules = latestAppRules
+        val allowlist = latestAllowlistPackages
+        val policy = BankingBypassManager.buildTunnelPolicy(
+            selfPackage = packageName,
+            appRules = rules,
+            allowlistPackages = allowlist,
+            settings = liveSettings,
+            networkType = currentNetworkTransport.get(),
+            isScreenOff = isScreenOff.get()
+        )
+        activePolicy = policy
+        return policy
     }
 
     override fun onCreate() {
@@ -198,6 +242,7 @@ class LocalFirewallVpnService : VpnService() {
         screenGuardDetector = ScreenGuardDetector(applicationContext)
         socketUidResolver = SocketUidResolver(applicationContext)
         sharedRuleEngine = FirewallApplication.getRuleEngine(applicationContext)
+        latestAllowlistPackages = repository.getLocalRuleBundle().bankingPackages
         ensureNotificationChannel()
 
         val pm = getSystemService(PowerManager::class.java)
@@ -205,14 +250,15 @@ class LocalFirewallVpnService : VpnService() {
 
         val cm = getSystemService(ConnectivityManager::class.java)
         cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
-        val initialCaps = runCatching { cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) } }.getOrNull()
-        val initialTransport = if (initialCaps != null && !initialCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            classifyNetwork(initialCaps)
-        } else {
-            NetworkTransportType.WIFI
-        }
+        val initialTransport = resolvePhysicalNetworkTransport(cm)
         currentNetworkTransport.set(initialTransport)
-        runCatching { cm?.registerDefaultNetworkCallback(networkCallback) }
+        runCatching { cm?.registerDefaultNetworkCallback(defaultNetworkCallback) }
+        runCatching {
+            val physicalRequest = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm?.registerNetworkCallback(physicalRequest, physicalNetworkCallback)
+        }
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -234,6 +280,15 @@ class LocalFirewallVpnService : VpnService() {
                 // Instant dynamic toggle without restarting the VPN tunnel:
                 sharedRuleEngine.oemTelemetryEnabled =
                     latest.oemTelemetryBlockingEnabled || latest.protectionMode == ProtectionMode.STRICT_LOCKDOWN
+                rebuildActivePolicySnapshot()
+            }
+        }
+
+        appRulesObserverJob = serviceScope.launch {
+            repository.appRulesFlow.collect { rules ->
+                latestAppRules = rules
+                latestAppRuleMap = rules.associateBy { it.packageName }
+                rebuildActivePolicySnapshot()
             }
         }
 
@@ -319,6 +374,7 @@ class LocalFirewallVpnService : VpnService() {
     override fun onDestroy() {
         isTunnelActive = false
         settingsObserverJob?.cancel()
+        appRulesObserverJob?.cancel()
         customRulesObserverJob?.cancel()
         safeModeTimerJob?.cancel()
         packetLoopJob?.cancel()
@@ -329,7 +385,8 @@ class LocalFirewallVpnService : VpnService() {
         dnsCache.clear()
         blockedFlowLogCooldown.clear()
         val cm = getSystemService(ConnectivityManager::class.java)
-        runCatching { cm?.unregisterNetworkCallback(networkCallback) }
+        runCatching { cm?.unregisterNetworkCallback(defaultNetworkCallback) }
+        runCatching { cm?.unregisterNetworkCallback(physicalNetworkCallback) }
         runCatching { unregisterReceiver(screenStateReceiver) }
         runCatching { screenGuardDetector.stopMonitoring() }
         runCatching { tunInterface?.close() }
@@ -347,6 +404,40 @@ class LocalFirewallVpnService : VpnService() {
             if (settings.vpnCurrentlyRunning || settings.vpnDesiredEnabled) {
                 restartTunnel(settings)
             }
+        }
+    }
+
+    private fun resolvePhysicalNetworkTransport(cm: ConnectivityManager?): NetworkTransportType {
+        if (cm == null) return NetworkTransportType.OTHER
+        val bestCaps = runCatching {
+            @Suppress("DEPRECATION")
+            cm.allNetworks.mapNotNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+                val validatedScore = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
+                val notSuspendedScore = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+                ) 40 else 0
+                val transportScore = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 20
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 15
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
+                    else -> 5
+                }
+                (validatedScore + notSuspendedScore + transportScore) to caps
+            }.maxByOrNull { it.first }?.second
+        }.getOrNull()
+
+        if (bestCaps != null) {
+            return classifyNetwork(bestCaps)
+        }
+
+        val activeCaps = runCatching { cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } }.getOrNull()
+        return if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            classifyNetwork(activeCaps)
+        } else {
+            NetworkTransportType.OTHER
         }
     }
 
@@ -405,14 +496,18 @@ class LocalFirewallVpnService : VpnService() {
         cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
 
         val ruleBundle = repository.getLocalRuleBundle()
+        latestAllowlistPackages = ruleBundle.bankingPackages
         sharedRuleEngine.oemTelemetryEnabled =
             settings.oemTelemetryBlockingEnabled || settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN
 
         val appRules = repository.getAllAppRulesOnce()
-        val appRuleMap = appRules.associateBy { it.packageName }
+        latestAppRules = appRules
+        latestAppRuleMap = appRules.associateBy { it.packageName }
         val customRules = repository.getCustomDomainRulesOnce()
         liveCustomRules = customRules
-        val networkType = currentNetworkTransport.get()
+        val networkType = resolvePhysicalNetworkTransport(cm)
+        currentNetworkTransport.set(networkType)
+        runCatching { repository.preferences.setCurrentNetworkTransport(networkType.name) }
 
         val policy = BankingBypassManager.buildTunnelPolicy(
             selfPackage = packageName,
@@ -422,6 +517,7 @@ class LocalFirewallVpnService : VpnService() {
             networkType = networkType,
             isScreenOff = isScreenOff.get()
         )
+        activePolicy = policy
 
         val hasInternetPermission = ContextCompat.checkSelfPermission(
             this,
@@ -454,10 +550,7 @@ class LocalFirewallVpnService : VpnService() {
             runPacketInspectionLoop(
                 pfd = pfd,
                 hasInternetPermission = hasInternetPermission,
-                ruleEngine = sharedRuleEngine,
-                appRuleMap = appRuleMap,
-                policy = policy,
-                networkType = networkType
+                ruleEngine = sharedRuleEngine
             )
         }
     }
@@ -527,10 +620,7 @@ class LocalFirewallVpnService : VpnService() {
     private suspend fun runPacketInspectionLoop(
         pfd: ParcelFileDescriptor,
         hasInternetPermission: Boolean,
-        ruleEngine: RuleEngine,
-        appRuleMap: Map<String, AppRuleEntity>,
-        policy: TunnelAppPolicy,
-        networkType: NetworkTransportType
+        ruleEngine: RuleEngine
     ) {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
@@ -578,6 +668,7 @@ class LocalFirewallVpnService : VpnService() {
                         continue
                     }
 
+                    val currentRuleMap = latestAppRuleMap
                     val flowKey = "${ipHeader.protocol}|${ipHeader.sourcePort}|${ipHeader.destIpString}:${ipHeader.destPort}"
                     val owner = flowOwnerCache[flowKey] ?: socketUidResolver.resolveOwner(
                         srcIp = ipHeader.sourceIp,
@@ -585,7 +676,7 @@ class LocalFirewallVpnService : VpnService() {
                         dstIp = ipHeader.destIp,
                         dstPort = ipHeader.destPort,
                         protocol = ipHeader.protocol,
-                        appRuleMap = appRuleMap
+                        appRuleMap = currentRuleMap
                     ).also { resolved ->
                         if (resolved.uid > 0) {
                             if (flowOwnerCache.size >= 1024) flowOwnerCache.clear()
@@ -597,6 +688,8 @@ class LocalFirewallVpnService : VpnService() {
 
                     val settings = liveSettings
                     val customRules = liveCustomRules
+                    val policy = activePolicy
+                    val networkType = currentNetworkTransport.get()
                     val isQuarantined = ownerPkg in policy.quarantinedPackages
                     val isNetworkPolicyBlocked = ownerPkg in policy.networkPolicyBlockedPackages
                     val isAppInternetBlocked = ownerPkg in policy.internetBlockedPackages

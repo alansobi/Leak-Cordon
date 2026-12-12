@@ -6,14 +6,13 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
@@ -37,11 +37,13 @@ import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -60,17 +62,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AppRuleEntity
 import com.example.engine.BankingBypassManager
 import com.example.ui.AppFilterTab
 import com.example.ui.MainUiState
-import com.example.ui.theme.CordonAmber
-import com.example.ui.theme.CordonCrimson
-import com.example.ui.theme.CordonCyan
-import com.example.ui.theme.CordonEmerald
-import com.example.ui.theme.CordonObsidian
 import com.example.ui.theme.JetBrainsMonoFamily
 
 @Composable
@@ -115,7 +113,7 @@ fun AppsFirewallScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -127,20 +125,34 @@ fun AppsFirewallScreen(
                     value = state.appSearchQuery,
                     onValueChange = onSearchChange,
                     singleLine = true,
+                    shape = RoundedCornerShape(999.dp),
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.Search,
-                            contentDescription = "Search installed apps"
+                            contentDescription = "Search installed apps",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
-                    placeholder = { Text("Search apps or packages...") },
+                    placeholder = { Text("Search apps or packages") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                        unfocusedBorderColor = Color.Transparent
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("apps_search_input")
                 )
-                IconButton(
+                FilledTonalIconButton(
                     onClick = onRefreshApps,
-                    modifier = Modifier.testTag("apps_refresh_button")
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .size(52.dp)
+                        .testTag("apps_refresh_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
@@ -153,17 +165,42 @@ fun AppsFirewallScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(AppFilterTab.entries) { tab ->
+                    val selected = state.appFilterTab == tab
                     val labelText = if (tab == AppFilterTab.QUARANTINED && quarantinedCount > 0) {
                         "${tab.label} ($quarantinedCount)"
                     } else {
                         tab.label
                     }
-                    FilterChip(
-                        selected = state.appFilterTab == tab,
+                    Surface(
                         onClick = { onSelectFilter(tab) },
-                        label = { Text(labelText) },
-                        modifier = Modifier.testTag("apps_filter_${tab.name.lowercase()}")
-                    )
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("apps_filter_${tab.name.lowercase()}")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = labelText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -177,38 +214,48 @@ fun AppsFirewallScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Android,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(44.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Android,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                     Text(
                         text = when {
-                            state.isScanningApps -> "Scanning installed packages..."
+                            state.isScanningApps -> "Scanning installed apps..."
                             state.appFilterTab == AppFilterTab.QUARANTINED -> "No apps in quarantine"
-                            else -> "No matching applications found"
+                            else -> "No matching applications"
                         },
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
                         text = if (state.appFilterTab == AppFilterTab.QUARANTINED) {
-                            "Newly installed non-banking apps will appear here offline before getting network access."
+                            "Newly installed non-banking apps stay offline here until you approve them."
                         } else {
-                            "Try clearing the filter or rescanning device packages."
+                            "Try clearing the search query or switching filter tabs."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 300.dp)
                     )
                 }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 items(filteredApps, key = { it.packageName }) { app ->
@@ -262,24 +309,22 @@ private fun AppFirewallCard(
     val effectiveWifiAllowed = !app.isInternetBlocked && !app.isQuarantined && app.allowWifi
     val effectiveMobileAllowed = !app.isInternetBlocked && !app.isQuarantined && app.allowMobileData
 
-    val borderColor = when {
-        app.isQuarantined -> CordonAmber.copy(alpha = 0.65f)
-        effectiveBypass -> CordonAmber.copy(alpha = 0.35f)
-        app.isInternetBlocked -> CordonCrimson.copy(alpha = 0.45f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+    val cardColor = when {
+        app.isQuarantined -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f)
+        app.isInternetBlocked -> MaterialTheme.colorScheme.error.copy(alpha = 0.07f)
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
     Surface(
         modifier = Modifier
             .widthIn(max = 840.dp)
-            .fillMaxWidth()
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp)),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer
+            .fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = cardColor
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -290,28 +335,32 @@ private fun AppFirewallCard(
                         bitmap = appIconBitmap,
                         contentDescription = "${app.appName} icon",
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
                     )
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(40.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Android,
-                            contentDescription = "${app.appName} icon"
+                            contentDescription = "${app.appName} icon",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = app.appName,
@@ -322,22 +371,22 @@ private fun AppFirewallCard(
                         )
                         if (app.isQuarantined) {
                             StatusBadge(
-                                text = "QUARANTINED",
+                                text = "Quarantined",
                                 icon = Icons.Rounded.NewReleases,
-                                color = CordonAmber
+                                color = MaterialTheme.colorScheme.tertiary
                             )
                         } else if (effectiveBypass) {
                             StatusBadge(
-                                text = if (isAutoDetectedBanking) "BANKING LOCKED" else "BANKING",
+                                text = if (isAutoDetectedBanking) "Banking" else "Bypass",
                                 icon = Icons.Rounded.AccountBalance,
-                                color = CordonAmber
+                                color = MaterialTheme.colorScheme.tertiary
                             )
                         }
                     }
                     Text(
                         text = app.packageName,
                         fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -347,8 +396,8 @@ private fun AppFirewallCard(
 
             if (app.isQuarantined) {
                 Surface(
-                    color = CordonAmber.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -357,19 +406,20 @@ private fun AppFirewallCard(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Blocked offline until approved",
+                            text = "Held offline until approved",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CordonAmber,
+                            color = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.weight(1f)
                         )
                         FilledTonalButton(
                             onClick = onApproveQuarantine,
                             colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = CordonEmerald,
-                                contentColor = CordonObsidian
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("app_approve_quarantine_${app.packageName}")
                         ) {
                             Icon(
@@ -378,13 +428,17 @@ private fun AppFirewallCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Allow Internet", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Allow",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
             }
 
-            // NetGuard-style Wi-Fi / Mobile Data / Screen-Off toggle controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -394,17 +448,17 @@ private fun AppFirewallCard(
                     icon = Icons.Rounded.Wifi,
                     active = effectiveWifiAllowed,
                     enabled = !isAutoDetectedBanking && !app.isInternetBlocked && !app.isQuarantined,
-                    activeColor = CordonEmerald,
+                    activeColor = MaterialTheme.colorScheme.primary,
                     onClick = { onSetAllowWifi(!app.allowWifi) },
                     testTag = "app_wifi_${app.packageName}",
                     modifier = Modifier.weight(1f)
                 )
                 NetGuardControlChip(
-                    label = "Mobile Data",
+                    label = "Mobile",
                     icon = Icons.Rounded.SignalCellularAlt,
                     active = effectiveMobileAllowed,
                     enabled = !isAutoDetectedBanking && !app.isInternetBlocked && !app.isQuarantined,
-                    activeColor = CordonCyan,
+                    activeColor = MaterialTheme.colorScheme.secondary,
                     onClick = { onSetAllowMobileData(!app.allowMobileData) },
                     testTag = "app_mobile_${app.packageName}",
                     modifier = Modifier.weight(1f)
@@ -414,37 +468,44 @@ private fun AppFirewallCard(
                     icon = Icons.Rounded.Bedtime,
                     active = app.blockWhenScreenOff,
                     enabled = !isAutoDetectedBanking,
-                    activeColor = CordonCrimson,
+                    activeColor = MaterialTheme.colorScheme.error,
                     onClick = { onSetBlockWhenScreenOff(!app.blockWhenScreenOff) },
                     testTag = "app_screen_off_${app.packageName}",
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            AppRuleSwitchRow(
-                label = if (isAutoDetectedBanking) {
-                    "Direct Banking/UPI Bypass (Locked ON)"
-                } else {
-                    "Direct Banking/UPI Bypass"
-                },
-                checked = effectiveBypass,
-                enabled = !isAutoDetectedBanking,
-                locked = isAutoDetectedBanking,
-                accent = CordonAmber,
-                onCheckedChange = onSetBypass,
-                testTag = "app_bypass_${app.packageName}"
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant
             )
 
-            if (!isAutoDetectedBanking) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 AppRuleSwitchRow(
-                    label = "Block All Internet",
-                    checked = app.isInternetBlocked,
-                    enabled = true,
-                    locked = false,
-                    accent = CordonCrimson,
-                    onCheckedChange = onSetInternetBlocked,
-                    testTag = "app_block_${app.packageName}"
+                    label = if (isAutoDetectedBanking) {
+                        "Banking / UPI Bypass (Locked)"
+                    } else {
+                        "Banking / UPI Bypass"
+                    },
+                    checked = effectiveBypass,
+                    enabled = !isAutoDetectedBanking,
+                    locked = isAutoDetectedBanking,
+                    accent = MaterialTheme.colorScheme.tertiary,
+                    onCheckedChange = onSetBypass,
+                    testTag = "app_bypass_${app.packageName}"
                 )
+
+                if (!isAutoDetectedBanking) {
+                    AppRuleSwitchRow(
+                        label = "Block All Internet",
+                        checked = app.isInternetBlocked,
+                        enabled = true,
+                        locked = false,
+                        accent = MaterialTheme.colorScheme.error,
+                        onCheckedChange = onSetInternetBlocked,
+                        testTag = "app_block_${app.packageName}"
+                    )
+                }
             }
         }
     }
@@ -457,11 +518,11 @@ private fun StatusBadge(
     color: Color
 ) {
     Surface(
-        color = color.copy(alpha = 0.16f),
-        shape = RoundedCornerShape(6.dp)
+        color = color.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(999.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -469,13 +530,15 @@ private fun StatusBadge(
                 imageVector = icon,
                 contentDescription = text,
                 tint = color,
-                modifier = Modifier.size(12.dp)
+                modifier = Modifier.size(11.dp)
             )
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = color,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -493,34 +556,28 @@ private fun NetGuardControlChip(
     modifier: Modifier = Modifier
 ) {
     val containerColor = if (active) {
-        activeColor.copy(alpha = 0.16f)
+        activeColor.copy(alpha = 0.14f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        MaterialTheme.colorScheme.surfaceContainer
     }
     val contentColor = if (active) {
         activeColor
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val borderColor = if (active) {
-        activeColor.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
 
     Surface(
+        onClick = onClick,
+        enabled = enabled,
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .alpha(if (enabled) 1f else 0.55f)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.5f)
             .testTag(testTag),
-        shape = RoundedCornerShape(12.dp),
+        shape = MaterialTheme.shapes.small,
         color = containerColor
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -528,15 +585,16 @@ private fun NetGuardControlChip(
                 imageVector = icon,
                 contentDescription = "$label ${if (active) "On" else "Off"}",
                 tint = contentColor,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = contentColor,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -584,8 +642,11 @@ private fun AppRuleSwitchRow(
             enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = CordonObsidian,
-                checkedTrackColor = accent
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = accent,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                uncheckedBorderColor = Color.Transparent
             ),
             modifier = Modifier.testTag(testTag)
         )

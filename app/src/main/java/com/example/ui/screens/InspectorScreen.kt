@@ -6,7 +6,6 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,19 +22,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -46,16 +46,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BlockReason
 import com.example.data.TrafficLogEntity
 import com.example.ui.MainUiState
 import com.example.ui.TelemetryFilterTab
-import com.example.ui.theme.CordonAmber
-import com.example.ui.theme.CordonCrimson
-import com.example.ui.theme.CordonCyan
-import com.example.ui.theme.CordonEmerald
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,8 +89,8 @@ fun InspectorScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             LazyRow(
@@ -101,20 +98,52 @@ fun InspectorScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(TelemetryFilterTab.entries) { tab ->
-                    FilterChip(
-                        selected = state.telemetryFilterTab == tab,
+                    val selected = state.telemetryFilterTab == tab
+                    Surface(
                         onClick = { onSelectFilter(tab) },
-                        label = { Text(tab.label) },
-                        modifier = Modifier.testTag("inspector_filter_${tab.name.lowercase()}")
-                    )
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("inspector_filter_${tab.name.lowercase()}")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
             if (state.trafficLogs.isNotEmpty()) {
                 TextButton(
                     onClick = onClearLogs,
-                    modifier = Modifier.testTag("inspector_clear_logs_button")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("inspector_clear_logs_button")
                 ) {
-                    Text("Clear")
+                    Text(
+                        text = "Clear",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -128,29 +157,39 @@ fun InspectorScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Dns,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(42.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dns,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                     Text(
-                        text = "No matching traffic logs yet",
+                        text = "No matching activity",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Activate the Shield or run a Wire Probe on the Shield tab to inspect live attribution & verdicts.",
+                        text = "Turn on the Shield or run a Wire Probe on the Shield tab to see live queries and tracker attribution.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 300.dp)
                     )
                 }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -187,37 +226,60 @@ private fun InspectorLogCard(
 
     val isAdBlocked = log.isBlocked && log.blockReason in AD_BLOCK_REASONS
     val isOemBlocked = log.isBlocked && log.blockReason == BlockReason.OEM_TELEMETRY.name
+    val isPhishingBlocked = log.isBlocked && log.blockReason == BlockReason.PHISHING_BLOCK.name
+    val isTrackerBlocked = log.isBlocked && log.blockReason == BlockReason.TRACKER_BLOCK.name
+
     val statusLabel: String
     val statusColor: Color
     val statusIcon = when {
         !log.isBlocked -> {
-            statusLabel = "ALLOWED"
-            statusColor = CordonEmerald
+            statusLabel = "Allowed"
+            statusColor = MaterialTheme.colorScheme.primary
             Icons.Rounded.CheckCircle
         }
+        isPhishingBlocked -> {
+            statusLabel = "Phishing"
+            statusColor = MaterialTheme.colorScheme.error
+            Icons.Rounded.WarningAmber
+        }
+        isTrackerBlocked -> {
+            statusLabel = "Tracker"
+            statusColor = MaterialTheme.colorScheme.error
+            Icons.Rounded.WarningAmber
+        }
         isAdBlocked -> {
-            statusLabel = "AD BLOCKED"
-            statusColor = CordonAmber
+            statusLabel = "Ad Blocked"
+            statusColor = MaterialTheme.colorScheme.tertiary
             Icons.Rounded.Block
         }
         isOemBlocked -> {
-            statusLabel = "OEM BLOCKED"
-            statusColor = CordonCrimson
+            statusLabel = "OEM Telemetry"
+            statusColor = MaterialTheme.colorScheme.error
             Icons.Rounded.WarningAmber
         }
         else -> {
-            statusLabel = "LEAK BLOCKED"
-            statusColor = CordonCrimson
+            statusLabel = "Blocked"
+            statusColor = MaterialTheme.colorScheme.error
             Icons.Rounded.WarningAmber
         }
     }
 
-    val reasonBadgeText = remember(log.blockReason) {
+    val reasonHint = remember(log.blockReason) {
         when (log.blockReason) {
-            BlockReason.REGEX_AD_PATTERN.name -> "REGEX_AD"
-            BlockReason.IP_AD_RANGE.name -> "IP_AD_DROP"
-            BlockReason.DOH_LEAK.name -> "DOH_BYPASS"
-            BlockReason.OEM_TELEMETRY.name -> "OEM_TELEMETRY"
+            BlockReason.REGEX_AD_PATTERN.name -> "Regex"
+            BlockReason.IP_AD_RANGE.name -> "IP Drop"
+            BlockReason.DOH_LEAK.name -> "DoH"
+            BlockReason.OEM_TELEMETRY.name -> "OEM"
+            BlockReason.TRACKER_BLOCK.name -> "Tracker"
+            BlockReason.PHISHING_BLOCK.name -> "Phishing"
+            BlockReason.HOST_BLOCK.name -> "Hostlist"
+            BlockReason.CNAME_CLOAK.name -> "CNAME"
+            BlockReason.CUSTOM_RULE.name -> "Custom"
+            BlockReason.WHITELISTED.name -> "Safelist"
+            BlockReason.QUARANTINE.name -> "Quarantine"
+            BlockReason.NETWORK_POLICY.name -> "Policy"
+            BlockReason.APP_FIREWALL.name -> "Firewall"
+            BlockReason.ALLOWED.name -> "Direct"
             else -> log.blockReason
         }
     }
@@ -226,21 +288,19 @@ private fun InspectorLogCard(
         val company = log.companyName?.takeIf { it.isNotBlank() }
         val category = log.trackerCategory?.takeIf { it.isNotBlank() }
         when {
-            company != null && category != null -> "$company • $category"
+            company != null && category != null -> "$company · $category"
             company != null -> company
             category != null -> category
             log.blockReason == BlockReason.OEM_TELEMETRY.name -> "OEM Telemetry"
+            log.blockReason == BlockReason.PHISHING_BLOCK.name -> "Phishing & Abuse"
             else -> null
         }
     }
 
-    val attributionColor = remember(log.trackerCategory, isOemBlocked) {
-        val cat = log.trackerCategory?.lowercase().orEmpty()
-        when {
-            isOemBlocked || "telemetry" in cat || "fingerprint" in cat -> CordonCrimson
-            "ad" in cat || "analytics" in cat -> CordonAmber
-            else -> CordonCyan
-        }
+    val attributionColor = when {
+        isPhishingBlocked || isOemBlocked -> MaterialTheme.colorScheme.error
+        isAdBlocked -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.secondary
     }
 
     val timeText = remember(log.timestamp) {
@@ -250,13 +310,12 @@ private fun InspectorLogCard(
     Surface(
         modifier = Modifier
             .widthIn(max = 840.dp)
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp)),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer
+            .fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -274,55 +333,51 @@ private fun InspectorLogCard(
                             bitmap = appIconBitmap,
                             contentDescription = "${log.appName} icon",
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
                         )
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(statusColor.copy(alpha = 0.16f)),
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(statusColor.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = statusIcon,
                                 contentDescription = statusLabel,
                                 tint = statusColor,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = log.appName,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (log.packageName.isNotBlank() && log.packageName != log.appName) {
-                            Text(
-                                text = log.packageName,
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+
+                    Text(
+                        text = log.appName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "· $timeText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                    )
                 }
 
                 Surface(
-                    color = statusColor.copy(alpha = 0.16f),
+                    color = statusColor.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColor,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -330,7 +385,7 @@ private fun InspectorLogCard(
             Text(
                 text = log.domain,
                 fontFamily = JetBrainsMonoFamily,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -343,69 +398,62 @@ private fun InspectorLogCard(
             ) {
                 FlowRow(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (attributionLabel != null) {
                         Surface(
-                            color = attributionColor.copy(alpha = 0.16f),
+                            color = attributionColor.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.testTag("inspector_attribution_${log.id}")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Business,
-                                    contentDescription = "Tracker Attribution",
-                                    tint = attributionColor,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = attributionLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = attributionColor,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = attributionLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = attributionColor,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
                         }
                     }
-
-                    Surface(
-                        color = CordonCyan.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = reasonBadgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CordonCyan,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
-                    }
                     Text(
-                        text = "${log.queryType} · $timeText",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "$reasonHint · ${log.queryType}",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.CenterVertically)
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     TextButton(
                         onClick = onBlockDomain,
-                        modifier = Modifier.testTag("inspector_block_${log.id}")
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("inspector_block_${log.id}")
                     ) {
-                        Text("Block", color = CordonCrimson)
+                        Text(
+                            text = "Block",
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     TextButton(
                         onClick = onWhitelistDomain,
-                        modifier = Modifier.testTag("inspector_whitelist_${log.id}")
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("inspector_whitelist_${log.id}")
                     ) {
-                        Text("Whitelist", color = CordonEmerald)
+                        Text(
+                            text = "Allow",
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }

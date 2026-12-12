@@ -10,7 +10,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -18,9 +17,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,10 +43,10 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,13 +61,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.repository.LeakCordonRepository
 import com.example.engine.LinkSanitizerEngine
 import com.example.engine.SanitizeResult
-import com.example.ui.theme.CordonAmber
-import com.example.ui.theme.CordonCrimson
-import com.example.ui.theme.CordonEmerald
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LeakCordonTheme
 
@@ -144,7 +143,7 @@ private fun SanitizerShareSheetScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.52f))
+            .background(Color.Black.copy(alpha = 0.58f))
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
@@ -161,15 +160,10 @@ private fun SanitizerShareSheetScreen(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
                     onClick = {}
-                )
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    shape = sheetShape
                 ),
             shape = sheetShape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            tonalElevation = 8.dp
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 6.dp
         ) {
             Column(
                 modifier = Modifier
@@ -181,10 +175,10 @@ private fun SanitizerShareSheetScreen(
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .width(40.dp)
+                        .width(36.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.outlineVariant)
+                        .background(MaterialTheme.colorScheme.outline)
                 )
 
                 Row(
@@ -198,15 +192,16 @@ private fun SanitizerShareSheetScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(CordonEmerald.copy(alpha = 0.16f)),
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.LinkOff,
                                 contentDescription = "Link Sanitizer",
-                                tint = CordonEmerald
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         Column {
@@ -216,8 +211,8 @@ private fun SanitizerShareSheetScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "100% Local Tracking-Parameter Stripper",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "Local tracker removal",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -228,7 +223,8 @@ private fun SanitizerShareSheetScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close Link Sanitizer"
+                            contentDescription = "Close Link Sanitizer",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -236,7 +232,7 @@ private fun SanitizerShareSheetScreen(
                 if (result == null) {
                     Text(
                         text = if (rawInput.isBlank()) {
-                            "No URL was shared. Share any web link from a browser or social app to strip UTM, fbclid, gclid, and affiliate trackers locally."
+                            "Share any web link from a browser or social app to strip UTM, fbclid, gclid, and affiliate trackers locally."
                         } else {
                             "No valid http/https URL found in the shared text."
                         },
@@ -245,18 +241,24 @@ private fun SanitizerShareSheetScreen(
                     )
                     Button(
                         onClick = onClose,
+                        shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("sanitizer_activity_done_button")
                     ) {
-                        Text("Close")
+                        Text("Done", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    val badgeColor = if (result.strippedParams.isNotEmpty()) CordonEmerald else CordonAmber
+                    val badgeColor = if (result.strippedParams.isNotEmpty()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.tertiary
+                    }
                     Surface(
-                        color = badgeColor.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(12.dp)
+                        color = badgeColor.copy(alpha = 0.12f),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Row(
                             modifier = Modifier
@@ -273,9 +275,9 @@ private fun SanitizerShareSheetScreen(
                             )
                             Text(
                                 text = if (result.strippedParams.isNotEmpty()) {
-                                    "Stripped ${result.strippedParams.size} tracker(s) & copied clean link"
+                                    "Removed ${result.strippedParams.size} tracker(s) & copied"
                                 } else {
-                                    "Link already clean & copied to clipboard"
+                                    "Link already clean & copied"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = badgeColor
@@ -284,61 +286,55 @@ private fun SanitizerShareSheetScreen(
                     }
 
                     if (result.strippedParams.isNotEmpty()) {
-                        Text(
-                            text = "Removed Trackers",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            result.strippedParams.forEach { param ->
-                                Surface(
-                                    color = CordonCrimson.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.border(
-                                        1.dp,
-                                        CordonCrimson.copy(alpha = 0.35f),
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                ) {
-                                    Text(
-                                        text = param,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CordonCrimson,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Removed Parameters",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                result.strippedParams.forEach { param ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = param,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(
-                                1.dp,
-                                CordonEmerald.copy(alpha = 0.35f),
-                                RoundedCornerShape(14.dp)
-                            )
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Clean URL",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CordonEmerald
-                        )
-                        Text(
-                            text = result.cleanUrl,
-                            fontFamily = JetBrainsMonoFamily,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Clean URL",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = result.cleanUrl,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
 
                     Row(
@@ -347,13 +343,11 @@ private fun SanitizerShareSheetScreen(
                     ) {
                         Button(
                             onClick = { onCopy(result.cleanUrl) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CordonEmerald,
-                                contentColor = com.example.ui.theme.CordonObsidian
-                            ),
+                            shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("sanitizer_activity_copy_button")
                         ) {
                             Icon(
@@ -361,15 +355,26 @@ private fun SanitizerShareSheetScreen(
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text(if (copied) "Copied" else "Copy Clean")
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(
+                                text = if (copied) "Copied" else "Copy Clean",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = { onShareClean(result.cleanUrl) },
+                            shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("sanitizer_activity_share_button")
                         ) {
                             Icon(
@@ -377,8 +382,13 @@ private fun SanitizerShareSheetScreen(
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(modifier = Modifier.size(8.dp))
-                            Text("Share Clean Link")
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(
+                                text = "Share Clean",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

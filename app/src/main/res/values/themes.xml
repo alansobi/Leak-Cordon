@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.LeakCordon" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.LeakCordon" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/cordon_splash_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 
     <style name="Theme.LeakCordon.Translucent" parent="android:Theme.DeviceDefault.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>

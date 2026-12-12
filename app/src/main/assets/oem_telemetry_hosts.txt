@@ -3,11 +3,14 @@
 # System OTA updates, device security patches, and account authentication domains are intentionally excluded.
 
 # === XIAOMI / MIUI / HYPEROS ===
+0.0.0.0 xiaomi.com
+0.0.0.0 miui.com
 0.0.0.0 tracking.miui.com
 0.0.0.0 tracking.intl.miui.com
 0.0.0.0 tracking.rus.miui.com
 0.0.0.0 data.mistat.xiaomi.com
 0.0.0.0 data.mistat.intl.xiaomi.com
+0.0.0.0 data.mistat.india.xiaomi.com
 0.0.0.0 data.mistat.rus.xiaomi.com
 0.0.0.0 sdkconfig.ad.xiaomi.com
 0.0.0.0 sdkconfig.ad.intl.xiaomi.com
@@ -19,7 +22,17 @@
 0.0.0.0 logupdate.avlyun.sec.miui.com
 0.0.0.0 msa-api.miui.com
 
+# === HUAWEI / HONOR ===
+0.0.0.0 hicloud.com
+0.0.0.0 dbankcloud.com
+0.0.0.0 metrics.data.hicloud.com
+0.0.0.0 logservice.hicloud.com
+0.0.0.0 grs.hicloud.com
+
 # === OPPO / COLOROS / HEYTAP ===
+0.0.0.0 oppomobile.com
+0.0.0.0 heytapmobi.com
+0.0.0.0 coloros.com
 0.0.0.0 adx.ads.oppomobile.com
 0.0.0.0 ck.ads.oppomobile.com
 0.0.0.0 data.ads.oppomobile.com
@@ -34,6 +47,7 @@
 0.0.0.0 ads.heytapmobi.com
 
 # === VIVO / FUNTOUCHOS / IQOO ===
+0.0.0.0 vivoglobal.com
 0.0.0.0 adreq.vivo.com.cn
 0.0.0.0 adsdk.vivo.com.cn
 0.0.0.0 stsdk.vivo.com.cn
@@ -61,9 +75,12 @@
 0.0.0.0 analytics.samsungknox.com
 0.0.0.0 dqa.samsung.com
 0.0.0.0 mobileanalytics.samsung.com
+0.0.0.0 samsungcloudsolution.com
+0.0.0.0 samsungelectronics.com
 0.0.0.0 lcprd1.samsungcloudsolution.net
 
 # === REALME ===
+0.0.0.0 realme.com
 0.0.0.0 iot-eu-logser.realme.com
 0.0.0.0 iot-logser.realme.com
 0.0.0.0 ads-in.realme.com

@@ -11,6 +11,8 @@ enum class BlockReason {
     IP_AD_RANGE,
     DOH_LEAK,
     OEM_TELEMETRY,
+    TRACKER_BLOCK,
+    PHISHING_BLOCK,
     QUARANTINE,
     NETWORK_POLICY,
     APP_FIREWALL,

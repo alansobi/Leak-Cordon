@@ -2,7 +2,9 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -10,6 +12,15 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+
+val CordonShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
 
 private val CordonDarkColorScheme = darkColorScheme(
     primary = CordonEmerald,
@@ -18,8 +29,8 @@ private val CordonDarkColorScheme = darkColorScheme(
     onPrimaryContainer = CordonEmerald,
     secondary = CordonCyan,
     onSecondary = CordonObsidian,
-    secondaryContainer = CordonSlateElevated,
-    onSecondaryContainer = TextPrimaryDark,
+    secondaryContainer = CordonCyanDeep,
+    onSecondaryContainer = CordonCyan,
     tertiary = CordonAmber,
     onTertiary = CordonObsidian,
     tertiaryContainer = CordonAmberDeep,
@@ -38,8 +49,9 @@ private val CordonDarkColorScheme = darkColorScheme(
     surfaceContainerLow = CordonCarbon,
     surfaceContainer = CordonSlate,
     surfaceContainerHigh = CordonSlateElevated,
+    surfaceContainerHighest = CordonSlateHighest,
     outline = CordonOutline,
-    outlineVariant = CordonOutline
+    outlineVariant = CordonHairline
 )
 
 private val CordonLightColorScheme = lightColorScheme(
@@ -59,10 +71,13 @@ private val CordonLightColorScheme = lightColorScheme(
     onSurface = TextPrimaryLight,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = TextSecondaryLight,
+    surfaceContainerLowest = LightBg,
+    surfaceContainerLow = LightSurface,
     surfaceContainer = LightSurface,
     surfaceContainerHigh = LightSurfaceVariant,
+    surfaceContainerHighest = Color(0xFFDCE5EE),
     outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFD8E2EC)
+    outlineVariant = Color(0xFFE2E8F0)
 )
 
 @Composable
@@ -83,6 +98,7 @@ fun LeakCordonTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = LeakCordonTypography,
+        shapes = CordonShapes,
         content = content
     )
 }

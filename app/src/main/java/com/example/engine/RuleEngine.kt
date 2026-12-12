@@ -44,11 +44,15 @@ class RuleEngine(
         ruleBundle.trackerCompanies.ifEmpty { FALLBACK_TRACKER_COMPANIES }
     )
 
-    private val phishingHosts: HashSet<String> = HashSet(
-        ruleBundle.blockedHosts.filter { domain ->
+    private val phishingHosts: HashSet<String> = HashSet<String>().apply {
+        addAll(ruleBundle.phishingDomains)
+        ruleBundle.blockedHosts.filterTo(this) { domain ->
             PHISHING_TOKENS.any { token -> domain.contains(token) }
-        }.ifEmpty { FALLBACK_PHISHING }
-    )
+        }
+        if (isEmpty()) {
+            addAll(FALLBACK_PHISHING)
+        }
+    }
 
     private val dohLeakDomains: HashSet<String> = HashSet(
         ruleBundle.dohLeakDomains.ifEmpty { FALLBACK_DOH_DOMAINS }
@@ -63,8 +67,8 @@ class RuleEngine(
     private val ipv6AdPrefixes: List<String> = FALLBACK_IPV6_AD_PREFIXES
 
     val totalRulesLoaded: Int
-        get() = blockedHosts.size + oemTelemetryHosts.size + regexAdPatterns.size +
-            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size
+        get() = blockedHosts.size + oemTelemetryHosts.size + phishingHosts.size +
+            regexAdPatterns.size + dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size
 
     fun lookupCompanyInfo(domain: String): TrackerAttribution? {
         if (trackerCompanies.isEmpty()) return null
@@ -147,14 +151,15 @@ class RuleEngine(
         // while keeping phishing & malicious blocks strictly active.
         if (paymentSafeMode) {
             val phishMatch = findSuffixMatch(normalized, phishingHosts)
+                ?: PHISHING_REGEX_PATTERNS.firstOrNull { it.matches(normalized) }?.pattern
             return if (phishMatch != null) {
                 DomainVerdict(
                     domain = normalized,
                     blocked = true,
-                    blockReason = BlockReason.HOST_BLOCK,
+                    blockReason = BlockReason.PHISHING_BLOCK,
                     matchedRule = phishMatch,
                     companyName = companyInfo?.company,
-                    trackerCategory = companyInfo?.category ?: "Phishing Threat"
+                    trackerCategory = companyInfo?.category ?: "Phishing & Abuse"
                 )
             } else {
                 DomainVerdict(normalized, blocked = false, blockReason = BlockReason.ALLOWED, matchedRule = null)
@@ -171,6 +176,20 @@ class RuleEngine(
                 matchedRule = dohMatch,
                 companyName = companyInfo?.company,
                 trackerCategory = companyInfo?.category ?: "Encrypted DNS Bypass"
+            )
+        }
+
+        // Phishing & high-abuse cloud hosting blocks
+        val phishMatch = findSuffixMatch(normalized, phishingHosts)
+            ?: PHISHING_REGEX_PATTERNS.firstOrNull { it.matches(normalized) }?.pattern
+        if (phishMatch != null) {
+            return DomainVerdict(
+                domain = normalized,
+                blocked = true,
+                blockReason = BlockReason.PHISHING_BLOCK,
+                matchedRule = phishMatch,
+                companyName = companyInfo?.company,
+                trackerCategory = companyInfo?.category ?: "Phishing & Abuse"
             )
         }
 
@@ -193,10 +212,15 @@ class RuleEngine(
         // Layer 1: Exact & Parent Subdomain HashSet Lookup (<1ms)
         val hostMatch = findSuffixMatch(normalized, blockedHosts)
         if (hostMatch != null) {
+            val reason = when {
+                companyInfo?.category == "OEM Telemetry" -> BlockReason.OEM_TELEMETRY
+                companyInfo?.category in TRACKER_CATEGORIES -> BlockReason.TRACKER_BLOCK
+                else -> BlockReason.HOST_BLOCK
+            }
             return DomainVerdict(
                 domain = normalized,
                 blocked = true,
-                blockReason = BlockReason.HOST_BLOCK,
+                blockReason = reason,
                 matchedRule = hostMatch,
                 companyName = companyInfo?.company,
                 trackerCategory = companyInfo?.category
@@ -392,31 +416,52 @@ class RuleEngine(
         return null
     }
 
+    private fun normalizeRuleInput(rawInput: String): String {
+        val trimmed = rawInput.trim()
+        if (trimmed.startsWith("regex:", ignoreCase = true)) {
+            return "regex:" + trimmed.substringAfter(':').trim()
+        }
+        val stripped = trimmed
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore(':')
+            .trimEnd('.')
+            .lowercase()
+        return if (stripped.startsWith("*.") && stripped.length > 2) {
+            "*.${stripped.removePrefix("*.").trimStart('.')}"
+        } else {
+            stripped.trimStart('.')
+        }
+    }
+
     private fun findMatchingCustomRule(
         domain: String,
         rules: List<CustomDomainRuleEntity>
     ): CustomDomainRuleEntity? {
         if (rules.isEmpty()) return null
-        val exactMatch = rules.firstOrNull { it.domain.lowercase() == domain && it.ruleType == "ALLOW" }
-            ?: rules.firstOrNull { it.domain.lowercase() == domain }
-        if (exactMatch != null) return exactMatch
 
         val matched = rules.filter { rule ->
-            val raw = rule.domain.trim()
+            val normalizedRule = normalizeRuleInput(rule.domain)
+            if (normalizedRule.isEmpty()) return@filter false
             when {
-                raw.startsWith("regex:", ignoreCase = true) -> {
-                    val pattern = raw.substringAfter(':').trim()
-                    runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(domain) }
-                        .getOrDefault(false)
+                normalizedRule.startsWith("regex:", ignoreCase = true) -> {
+                    val pattern = normalizedRule.substringAfter(':').trim()
+                    pattern.isNotEmpty() &&
+                        runCatching { Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(domain) }
+                            .getOrDefault(false)
                 }
-                raw.contains('*') -> {
-                    val escapedParts = raw.lowercase().split('*').joinToString(".*") { Regex.escape(it) }
+                normalizedRule.startsWith("*.") -> {
+                    val root = normalizedRule.removePrefix("*.")
+                    root.isNotEmpty() && (domain == root || domain.endsWith(".$root"))
+                }
+                normalizedRule.contains('*') -> {
+                    val escapedParts = normalizedRule.split('*').joinToString(".*") { Regex.escape(it) }
                     val regexStr = "^$escapedParts$"
                     runCatching { Regex(regexStr).matches(domain) }.getOrDefault(false)
                 }
                 else -> {
-                    val ruleDomain = raw.lowercase().trimStart('.')
-                    domain == ruleDomain || domain.endsWith(".$ruleDomain")
+                    domain == normalizedRule || domain.endsWith(".$normalizedRule")
                 }
             }
         }
@@ -448,6 +493,20 @@ class RuleEngine(
 
         private val PHISHING_TOKENS = listOf("kyc", "phish", "verify-account", "reward-claim", "apk-mirror", "spin-winner")
 
+        private val PHISHING_REGEX_PATTERNS = listOf(
+            Regex("^(secure|verify|update|login|kyc|claim)-(banking|upi|paytm|sbi|hdfc|icici|wallet|account)[a-z0-9-]*\\..+", RegexOption.IGNORE_CASE)
+        )
+
+        private val TRACKER_CATEGORIES = setOf(
+            "Analytics",
+            "Telemetry",
+            "Crash Telemetry",
+            "Fingerprinting",
+            "Attribution",
+            "Session Replay",
+            "Tracking Pixel"
+        )
+
         private val SCREEN_OFF_BACKGROUND_KEYWORDS = listOf(
             "telemetry", "analytics", "metrics", "beacon", "crashlytics", "log-", "mistat"
         )
@@ -458,7 +517,7 @@ class RuleEngine(
         )
 
         private val FALLBACK_PHISHING = setOf(
-            "update-kyc-banking-india.com", "upi-reward-claim-portal.com", "verify-paytm-kyc-now.com"
+            "appspot.com", "update-kyc-banking-india.com", "upi-reward-claim-portal.com", "verify-paytm-kyc-now.com"
         )
 
         private val FALLBACK_HOSTS = setOf(

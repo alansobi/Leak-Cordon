@@ -104,18 +104,23 @@ class LeakCordonRepository(
     suspend fun addCustomDomainRule(domain: String, ruleType: String, category: String = "Custom") =
         withContext(Dispatchers.IO) {
             val trimmed = domain.trim()
-            val clean = if (trimmed.startsWith("regex:", ignoreCase = true) || trimmed.contains('*')) {
-                trimmed.trimEnd('.').lowercase()
+            val clean = if (trimmed.startsWith("regex:", ignoreCase = true)) {
+                "regex:" + trimmed.substringAfter(':').trim()
             } else {
-                trimmed
+                val stripped = trimmed
                     .removePrefix("https://")
                     .removePrefix("http://")
                     .substringBefore('/')
                     .substringBefore(':')
                     .trimEnd('.')
                     .lowercase()
+                if (stripped.startsWith("*.") && stripped.length > 2) {
+                    "*.${stripped.removePrefix("*.").trimStart('.')}"
+                } else {
+                    stripped.trimStart('.')
+                }
             }
-            if (clean.isNotEmpty()) {
+            if (clean.isNotEmpty() && clean != "regex:") {
                 dao.upsertCustomDomainRule(
                     CustomDomainRuleEntity(
                         domain = clean,
@@ -146,6 +151,8 @@ class LeakCordonRepository(
         val attribution = createRuleEngine().lookupCompanyInfo(domain)
         val fallbackCategory = when (blockReason) {
             BlockReason.OEM_TELEMETRY -> "OEM Telemetry"
+            BlockReason.TRACKER_BLOCK -> "Analytics & Telemetry"
+            BlockReason.PHISHING_BLOCK -> "Phishing & Abuse"
             BlockReason.CNAME_CLOAK -> "CNAME Tracker"
             BlockReason.DOH_LEAK -> "Encrypted DNS Bypass"
             BlockReason.QUARANTINE -> "Quarantined App"

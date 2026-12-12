@@ -60,11 +60,12 @@ data class LocalRuleBundle(
     val regexAdPatterns: List<Regex> = emptyList(),
     val dohLeakDomains: Set<String> = emptySet(),
     val cnameCloakRoots: Set<String> = emptySet(),
-    val cidrAdRanges: List<CidrRange> = emptyList()
+    val cidrAdRanges: List<CidrRange> = emptyList(),
+    val phishingDomains: Set<String> = emptySet()
 ) {
     val totalRuleCount: Int
         get() = blockedHosts.size + oemTelemetryHosts.size + regexAdPatterns.size +
-            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size
+            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size + phishingDomains.size
 
     fun lookupAttribution(rawDomain: String): TrackerAttribution? {
         if (trackerCompanies.isEmpty()) return null
@@ -122,7 +123,8 @@ object AssetRuleLoader {
                     regexAdPatterns = patterns.regexPatterns,
                     dohLeakDomains = patterns.dohDomains,
                     cnameCloakRoots = patterns.cnameRoots,
-                    cidrAdRanges = patterns.cidrRanges
+                    cidrAdRanges = patterns.cidrRanges,
+                    phishingDomains = patterns.phishingDomains
                 ).also { cachedBundle = it }
             }
         }
@@ -191,7 +193,8 @@ object AssetRuleLoader {
         val regexPatterns: List<Regex> = emptyList(),
         val dohDomains: Set<String> = emptySet(),
         val cnameRoots: Set<String> = emptySet(),
-        val cidrRanges: List<CidrRange> = emptyList()
+        val cidrRanges: List<CidrRange> = emptyList(),
+        val phishingDomains: Set<String> = emptySet()
     )
 
     fun parseAdPatternsFile(input: InputStream): ParsedAdPatterns {
@@ -199,6 +202,7 @@ object AssetRuleLoader {
         val doh = mutableSetOf<String>()
         val cname = mutableSetOf<String>()
         val cidrs = mutableListOf<CidrRange>()
+        val phishing = mutableSetOf<String>()
         var section = ""
 
         input.bufferedReader().useLines { lines ->
@@ -216,6 +220,7 @@ object AssetRuleLoader {
                     "[DOH_LEAK_DOMAINS]" -> doh.add(line.trimEnd('.').lowercase())
                     "[CNAME_CLOAK_ROOTS]" -> cname.add(line.trimEnd('.').lowercase())
                     "[CIDR_AD_RANGES]" -> CidrRange.parse(line)?.let(cidrs::add)
+                    "[PHISHING_DOMAINS]" -> phishing.add(line.trimEnd('.').lowercase())
                 }
             }
         }
@@ -224,7 +229,8 @@ object AssetRuleLoader {
             regexPatterns = regexes,
             dohDomains = doh,
             cnameRoots = cname,
-            cidrRanges = cidrs
+            cidrRanges = cidrs,
+            phishingDomains = phishing
         )
     }
 }

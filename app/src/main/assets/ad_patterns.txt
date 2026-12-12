@@ -9,6 +9,8 @@
 ^(track|tracking)[0-9-]*\.(?!dhl\.|fedex\.|ups\.|usps\.|bluedart\.|delhivery\.|dtdc\.|indiapost\.).+
 ^([a-z0-9-]+\.)*(doubleclick\.net|googlesyndication\.com|applovin\.com|unityads\.unity3d\.com|ironsrc\.com|vungle\.com|taboola\.com|outbrain\.com|criteo\.com|criteo\.net|pubmatic\.com|rubiconproject\.com|mintegral\.com|startappservice\.com|pangolin-sdk-toutiao\.com)$
 ^([a-z0-9-]+\.)*(appsflyer\.com|adjust\.com|branch\.io|app\.link|mixpanel\.com|amplitude\.com|segment\.io|segment\.com|scorecardresearch\.com|demdex\.net|bluekai\.com|omtrdc\.net)$
+^([a-z0-9-]+\.)*(hotjar\.com|luckyorange\.com|mouseflow\.com|fullstory\.com|clarity\.ms|logrocket\.com|sentry\.io|bugsnag\.com|crashlytics\.com|app-measurement\.com)$
+^(secure|verify|update|login|kyc|claim)-(banking|upi|paytm|sbi|hdfc|icici|wallet|account)[a-z0-9-]*\..+
 
 [DOH_LEAK_DOMAINS]
 # Public DNS-over-HTTPS / DNS-over-TLS endpoints blocked when apps attempt to bypass local DNS cordon
@@ -51,3 +53,17 @@ demdex.net
 104.192.208.0/20
 # Local Virtual Sinkhole / Test Ad IP Range
 198.51.100.0/24
+
+[PHISHING_DOMAINS]
+# High-abuse cloud hosting & known phishing / credential-harvesting domains
+appspot.com
+secure-login-verify-account.com
+update-kyc-banking-india.com
+upi-reward-claim-portal.com
+verify-paytm-kyc-now.com
+sbi-yono-kyc-update.com
+hdfc-netbanking-verify.com
+free-gift-spin-winner.com
+ad-redirector-pop.com
+click-track-offer.com
+mobile-apk-mirror-dl.com
