@@ -8,9 +8,37 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
-val hasLocalCmake = sdkRootPath != null && File(sdkRootPath, "cmake").exists()
-val hasLocalNdk = sdkRootPath != null && File(sdkRootPath, "ndk").exists()
+val sdkRootPath: String? = listOfNotNull(
+  System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() },
+  System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() },
+  rootProject.file("local.properties").takeIf { it.isFile }?.readLines()
+    ?.firstOrNull { it.startsWith("sdk.dir=") }
+    ?.substringAfter("sdk.dir=")
+    ?.replace("\\:", ":")
+    ?.trim()
+    ?.takeIf { it.isNotBlank() }
+).firstOrNull()
+
+val detectedCmakeVersion: String? = sdkRootPath?.let { root ->
+  File(root, "cmake").takeIf { it.isDirectory }
+    ?.listFiles()
+    ?.filter { it.isDirectory && File(it, "bin/cmake").exists() }
+    ?.map { it.name }
+    ?.sortedDescending()
+    ?.firstOrNull()
+}
+
+val detectedNdkVersion: String? = sdkRootPath?.let { root ->
+  File(root, "ndk").takeIf { it.isDirectory }
+    ?.listFiles()
+    ?.filter { it.isDirectory && File(it, "source.properties").exists() }
+    ?.map { it.name }
+    ?.sortedDescending()
+    ?.firstOrNull()
+}
+
+val hasLocalCmake = detectedCmakeVersion != null
+val hasLocalNdk = detectedNdkVersion != null
 val enableNativeBuild = (hasLocalCmake && hasLocalNdk) || (project.findProperty("enableNativeEngine") == "true")
 
 android {
@@ -39,11 +67,15 @@ android {
     }
   }
 
+  if (enableNativeBuild && detectedNdkVersion != null) {
+    ndkVersion = detectedNdkVersion
+  }
+
   if (enableNativeBuild) {
     externalNativeBuild {
       cmake {
         path = file("src/main/cpp/CMakeLists.txt")
-        version = "3.22.1"
+        version = detectedCmakeVersion ?: "3.22.1"
       }
     }
   }
