@@ -1,26 +1,30 @@
 package com.example
 
 import android.Manifest
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
+import androidx.activity.viewModels
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
+import androidx.core.animation.doOnEnd
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,10 +70,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,11 +92,9 @@ import com.example.ui.AppFilterTab
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.CordonDashboardScreen
-import com.example.ui.screens.CordonSplashScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.ToolsScreen
 import com.example.ui.theme.LeakCordonTheme
-import kotlinx.coroutines.delay
 
 private sealed class CordonDestination(
     val route: String,
@@ -138,48 +137,42 @@ private sealed class CordonDestination(
 }
 
 class MainActivity : ComponentActivity() {
+
+    private val mainViewModel: MainViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        splashScreen.setKeepOnScreenCondition {
+            !mainViewModel.isStartupReady.value
+        }
+        splashScreen.setOnExitAnimationListener { splashScreenViewProvider ->
+            val splashView = splashScreenViewProvider.view
+            val iconView = runCatching { splashScreenViewProvider.iconView }.getOrNull()
+            val alphaAnim = ObjectAnimator.ofFloat(splashView, View.ALPHA, 1f, 0f)
+            if (iconView != null) {
+                val scaleX = ObjectAnimator.ofFloat(iconView, View.SCALE_X, 1f, 1.08f)
+                val scaleY = ObjectAnimator.ofFloat(iconView, View.SCALE_Y, 1f, 1.08f)
+                AnimatorSet().apply {
+                    playTogether(alphaAnim, scaleX, scaleY)
+                    duration = 280L
+                    interpolator = DecelerateInterpolator()
+                    doOnEnd { splashScreenViewProvider.remove() }
+                    start()
+                }
+            } else {
+                alphaAnim.duration = 260L
+                alphaAnim.interpolator = DecelerateInterpolator()
+                alphaAnim.doOnEnd { splashScreenViewProvider.remove() }
+                alphaAnim.start()
+            }
+        }
+
         setContent {
             LeakCordonTheme(darkTheme = true, dynamicColor = false) {
-                val mainViewModel: MainViewModel = viewModel()
-                var showSplash by rememberSaveable { mutableStateOf(true) }
-
-                LaunchedEffect(showSplash) {
-                    if (showSplash) {
-                        delay(2000L)
-                        showSplash = false
-                    }
-                }
-
-                AnimatedContent(
-                    targetState = showSplash,
-                    transitionSpec = {
-                        if (!targetState) {
-                            (fadeIn(tween(420, easing = FastOutSlowInEasing)) +
-                                scaleIn(
-                                    initialScale = 0.98f,
-                                    animationSpec = tween(420, easing = FastOutSlowInEasing)
-                                )).togetherWith(
-                                fadeOut(tween(360, easing = FastOutSlowInEasing)) +
-                                    scaleOut(
-                                        targetScale = 1.03f,
-                                        animationSpec = tween(360, easing = FastOutSlowInEasing)
-                                    )
-                            )
-                        } else {
-                            fadeIn(tween(200)).togetherWith(fadeOut(tween(200)))
-                        }
-                    },
-                    label = "splashTransition"
-                ) { isSplashVisible ->
-                    if (isSplashVisible) {
-                        CordonSplashScreen()
-                    } else {
-                        LeakCordonAppShell(viewModel = mainViewModel)
-                    }
-                }
+                LeakCordonAppShell(viewModel = mainViewModel)
             }
         }
     }
@@ -506,6 +499,7 @@ private fun LeakCordonAppShell(
                             onToggleStrictBlocking = viewModel::toggleStrictBlocking,
                             onToggleScreenOffLockdown = viewModel::toggleScreenOffLockdown,
                             onToggleBlockDoHBypass = viewModel::toggleBlockDoHBypass,
+                            onToggleWebRtcStun = viewModel::toggleWebRtcStun,
                             onToggleStartOnBoot = viewModel::toggleStartOnBoot,
                             onToggleOemTelemetryBlocking = viewModel::toggleOemTelemetryBlocking,
                             onSetProtectionMode = viewModel::setProtectionMode,
@@ -546,7 +540,8 @@ private fun LeakCordonAppShell(
                             onSanitizeLink = viewModel::sanitizeLink,
                             onClearSanitizerHistory = viewModel::clearSanitizedLinks,
                             onExportCsv = viewModel::exportLogsCsv,
-                            onExportPcap = viewModel::exportLogsPcap
+                            onExportPcap = viewModel::exportLogsPcap,
+                            onUpdateSocks5Config = viewModel::updateSocks5Config
                         )
                     }
                 }

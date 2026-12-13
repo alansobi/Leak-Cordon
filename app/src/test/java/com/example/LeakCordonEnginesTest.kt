@@ -14,14 +14,19 @@ import com.example.engine.IpPacketHeader
 import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
 import com.example.engine.RuleEngine
+import com.example.engine.Socks5WireCodec
+import com.example.engine.StunPacketDetector
 import com.example.engine.TlsSniInspector
+import com.example.engine.TunSubnetConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -483,6 +488,171 @@ class LeakCordonEnginesTest {
         assertNotNull(sanitizedUnicode)
         assertTrue(sanitizedUnicode!!.cleanUrl.contains("keywords=phone"))
         assertFalse(sanitizedUnicode.cleanUrl.contains("utm_source"))
+    }
+
+    @Test
+    fun `ephemeral tun subnet randomizes away from legacy fingerprints and produces valid addresses`() {
+        val seenV4 = mutableSetOf<String>()
+        val seenV6 = mutableSetOf<String>()
+        repeat(12) {
+            val cfg = TunSubnetConfig.generateEphemeral()
+            assertNotEquals("10.111.222.1", cfg.tunIpv4)
+            assertNotEquals("10.111.222.2", cfg.dnsIpv4)
+            assertNotEquals("fd00:111:222::1", cfg.tunIpv6)
+            assertNotEquals("fd00:111:222::2", cfg.dnsIpv6)
+            assertEquals(30, cfg.ipv4PrefixLength)
+            assertEquals(126, cfg.ipv6PrefixLength)
+            assertEquals(4, InetAddress.getByName(cfg.tunIpv4).address.size)
+            assertEquals(4, InetAddress.getByName(cfg.dnsIpv4).address.size)
+            assertEquals(16, InetAddress.getByName(cfg.tunIpv6).address.size)
+            assertEquals(16, InetAddress.getByName(cfg.dnsIpv6).address.size)
+            seenV4.add(cfg.tunIpv4)
+            seenV6.add(cfg.tunIpv6)
+        }
+        assertTrue(seenV4.size >= 8)
+        assertTrue(seenV6.size >= 8)
+    }
+
+    @Test
+    fun `stun detector identifies standard ports and rfc 5389 magic cookie while ignoring quic`() {
+        assertTrue(StunPacketDetector.isStunPort(3478))
+        assertTrue(StunPacketDetector.isStunPort(5349))
+        assertTrue(StunPacketDetector.isStunPort(19302))
+        assertFalse(StunPacketDetector.isStunPort(443))
+
+        // Arbitrary UDP port with RFC 5389 STUN Binding Request Magic Cookie 0x2112A442
+        val stunPacket = ByteArray(20 + 8 + 20)
+        stunPacket[0] = 0x45
+        stunPacket[9] = DnsPacketParser.PROTO_UDP.toByte()
+        stunPacket[28] = 0x00; stunPacket[29] = 0x01 // Binding request
+        stunPacket[32] = 0x21; stunPacket[33] = 0x12; stunPacket[34] = 0xA4.toByte(); stunPacket[35] = 0x42
+        assertTrue(StunPacketDetector.isStunPacket(54321, stunPacket, stunPacket.size, 20))
+
+        // QUIC Initial-like UDP/443 packet without STUN magic cookie
+        val quicPacket = ByteArray(20 + 8 + 64)
+        quicPacket[0] = 0x45
+        quicPacket[9] = DnsPacketParser.PROTO_UDP.toByte()
+        quicPacket[28] = 0xC0.toByte()
+        assertFalse(StunPacketDetector.isStunPacket(443, quicPacket, quicPacket.size, 20))
+    }
+
+    @Test
+    fun `socks5 wire codec builds valid greetings, ipv4 and ipv6 connect requests, and orbot exclusion`() {
+        val greeting = Socks5WireCodec.buildGreeting()
+        assertEquals(3, greeting.size)
+        assertTrue(Socks5WireCodec.isGreetingAccepted(byteArrayOf(0x05, 0x00), 2))
+        assertFalse(Socks5WireCodec.isGreetingAccepted(byteArrayOf(0x05, 0xFF.toByte()), 2))
+
+        val req4 = Socks5WireCodec.buildConnectRequest(byteArrayOf(1, 1, 1, 1), 443)
+        assertEquals(10, req4.size)
+        assertEquals(0x01, req4[3].toInt() and 0xFF)
+        assertEquals(0x01, req4[8].toInt() and 0xFF)
+        assertEquals(0xBB, req4[9].toInt() and 0xFF)
+
+        val v6Addr = InetAddress.getByName("2606:4700:4700::1111").address
+        val req6 = Socks5WireCodec.buildConnectRequest(v6Addr, 53)
+        assertEquals(22, req6.size)
+        assertEquals(0x04, req6[3].toInt() and 0xFF)
+        assertEquals(53, req6[21].toInt() and 0xFF)
+
+        assertEquals(10, Socks5WireCodec.expectedConnectReplyLength(byteArrayOf(5, 0, 0, 1), 4))
+        assertEquals(22, Socks5WireCodec.expectedConnectReplyLength(byteArrayOf(5, 0, 0, 4), 4))
+        assertEquals(15, Socks5WireCodec.expectedConnectReplyLength(byteArrayOf(5, 0, 0, 3, 8), 5))
+        assertTrue(Socks5WireCodec.isConnectSucceeded(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0), 10))
+        assertFalse(Socks5WireCodec.isConnectSucceeded(byteArrayOf(5, 5, 0, 1, 0, 0, 0, 0, 0, 0), 10))
+
+        val orbotPolicy = BankingBypassManager.buildTunnelPolicy(
+            selfPackage = "com.leakcordon.firewall",
+            appRules = emptyList(),
+            allowlistPackages = emptySet(),
+            settings = FirewallSettings(socks5ProxyEnabled = true),
+            networkType = com.example.engine.NetworkTransportType.MOBILE,
+            isScreenOff = false
+        )
+        assertTrue("org.torproject.android" in orbotPolicy.disallowedPackages)
+        assertTrue("org.torproject.torbrowser" in orbotPolicy.disallowedPackages)
+    }
+
+    @Test
+    fun `expanded turtlecute and core adblock assets block 95 percent plus without breaking s3 buckets`() {
+        val assetDir = listOf(File("src/main/assets"), File("app/src/main/assets"))
+            .firstOrNull { it.isDirectory }
+        assertNotNull("Expected src/main/assets directory for bundle verification", assetDir)
+
+        val hosts = File(assetDir!!, "blocklist_hosts.txt").inputStream().use(AssetRuleLoader::parseHostsFile)
+        val oem = File(assetDir, "oem_telemetry_hosts.txt").inputStream().use(AssetRuleLoader::parseHostsFile)
+        val companies = File(assetDir, "tracker_companies.json").inputStream().use(AssetRuleLoader::parseTrackerCompaniesJson)
+        val patterns = File(assetDir, "ad_patterns.txt").inputStream().use(AssetRuleLoader::parseAdPatternsFile)
+        val whitelist = File(assetDir, "essential_whitelist.txt").inputStream().use(AssetRuleLoader::parseDomainLines)
+
+        val engine = RuleEngine(
+            LocalRuleBundle(
+                essentialWhitelist = whitelist,
+                blockedHosts = hosts,
+                oemTelemetryHosts = oem,
+                trackerCompanies = companies,
+                regexAdPatterns = patterns.regexPatterns,
+                dohLeakDomains = patterns.dohDomains,
+                cnameCloakRoots = patterns.cnameRoots,
+                cidrAdRanges = patterns.cidrRanges,
+                phishingDomains = patterns.phishingDomains
+            ),
+            oemTelemetryEnabledInitial = true
+        )
+
+        val turtlecuteAndCoreDomains = listOf(
+            "adtago.s3.amazonaws.com", "analyticsengine.s3.amazonaws.com", "analytics.s3.amazonaws.com",
+            "advice-ads.s3.amazonaws.com", "static.media.net", "media.net", "pagead2.googleadservices.com",
+            "adc3-launch.adcolony.com", "events3alt.adcolony.com", "freshmarketer.com",
+            "claritybt.freshmarketer.com", "fwtracks.freshmarketer.com", "stats.wp.com", "pixel.wp.com",
+            "app.getsentry.com", "sentry.io", "analytics.pointdrive.linkedin.com", "px.ads.linkedin.com",
+            "events.reddit.com", "events.redditmedia.com", "appmetrica.yandex.ru", "adfstat.yandex.ru",
+            "metrika.yandex.ru", "adfox.yandex.ru", "bdapi-ads.realmemobile.com", "bdapi-in-ads.realmemobile.com",
+            "iot-eu-logser.realme.com", "iot-logser.realme.com", "data.mistat.xiaomi.com",
+            "data.mistat.india.xiaomi.com", "api.ad.xiaomi.com", "tracking.rus.miui.com", "click.oneplus.cn",
+            "open.oneplus.net", "metrics.data.hicloud.com", "logservice.hicloud.com", "samsungads.com",
+            "smetrics.samsung.com", "nmetrics.samsung.com", "analytics.yahoo.com", "geo.yahoo.com",
+            "udcm.yahoo.com", "analytics.query.yahoo.com", "partnerads.ysm.yahoo.com", "log.fc.yahoo.com",
+            "ads.yahoo.com", "gemini.yahoo.com", "adtech.yahooinc.com", "static.ads-twitter.com",
+            "ads-api.twitter.com", "analytics.twitter.com", "log.pinterest.com", "trk.pinterest.com",
+            "ads.pinterest.com", "iadsdk.apple.com", "metrics.mzstatic.com", "metrics.icloud.com",
+            "api-adservices.apple.com", "books-analytics-events.apple.com", "weather-analytics-events.apple.com",
+            "notes-analytics-events.apple.com", "pagead2.googlesyndication.com", "tpc.googlesyndication.com",
+            "adservice.google.com", "adservice.google.co.in", "googleads.g.doubleclick.net",
+            "stats.g.doubleclick.net", "cm.g.doubleclick.net", "ad.doubleclick.net", "pubads.g.doubleclick.net",
+            "securepubads.g.doubleclick.net", "www.google-analytics.com", "ssl.google-analytics.com",
+            "analytics.google.com", "googletagmanager.com", "www.googletagmanager.com", "googletagservices.com",
+            "firebase-settings.crashlytics.com", "app-measurement.com", "pixel.facebook.com", "an.facebook.com",
+            "connect.facebook.net", "graph.instagram.com", "logging.instagram.com", "log.byteoversea.com",
+            "analytics.tiktok.com", "ads-api.tiktok.com", "business-api.tiktok.com", "mon.byteoversea.com",
+            "bat.bing.com", "c.bing.com", "clarity.ms", "www.clarity.ms", "vortex.data.microsoft.com",
+            "settings-win.data.microsoft.com", "mobile.events.data.microsoft.com", "aax.amazon-adsystem.com",
+            "c.amazon-adsystem.com", "s.amazon-adsystem.com", "mads.amazon-adsystem.com", "app.adjust.com",
+            "analytics.adjust.com", "launches.appsflyer.com", "t.appsflyer.com", "events.appsflyer.com",
+            "ads.unity3d.com", "auction.unityads.unity3d.com", "webview.unityads.unity3d.com",
+            "d.applovin.com", "rt.applovin.com", "ms.applovin.com", "init.supersonicads.com",
+            "outcome-ssp.supersonicads.com", "ads.inmobi.com", "api.w.inmobi.com", "adserver.adtech.de",
+            "cdn.taboola.com", "trc.taboola.com", "widgets.outbrain.com", "log.outbrainimg.com",
+            "criteo.com", "static.criteo.net", "bidder.criteo.com", "rubiconproject.com",
+            "fastlane.rubiconproject.com", "adnxs.com", "ib.adnxs.com", "pubmatic.com", "ads.pubmatic.com",
+            "openx.net", "rtb.openx.net", "casalemedia.com", "as-sec.casalemedia.com",
+            "scorecardresearch.com", "sb.scorecardresearch.com", "quantserve.com", "pixel.quantserve.com",
+            "hotjar.com", "static.hotjar.com", "script.hotjar.com", "vars.hotjar.com",
+            "api.mixpanel.com", "cdn.mxpnl.com", "api.segment.io", "cdn.segment.com"
+        )
+
+        val unblocked = turtlecuteAndCoreDomains.filter { !engine.evaluateDomain(it, strictMode = true).blocked }
+        assertTrue("Expected all Turtlecute/Core domains blocked, missed: $unblocked", unblocked.isEmpty())
+
+        // Legitimate generic S3 bucket and malformed "api" safety checks
+        assertFalse(engine.evaluateDomain("mybucket.s3.amazonaws.com", strictMode = true).blocked)
+        assertFalse(engine.evaluateDomain("api.github.com", strictMode = true).blocked)
+
+        // Check parent attribution for newly added Turtlecute domains
+        assertEquals("Amazon S3 Ads", engine.evaluateDomain("adtago.s3.amazonaws.com").companyName)
+        assertEquals("Yandex", engine.evaluateDomain("appmetrica.yandex.ru").companyName)
+        assertEquals("X / Twitter", engine.evaluateDomain("static.ads-twitter.com").companyName)
+        assertEquals("Apple", engine.evaluateDomain("metrics.mzstatic.com").companyName)
     }
 
     private fun buildMinimalTlsClientHello(sniHost: String): ByteArray {

@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppRuleEntity
@@ -17,9 +18,12 @@ import com.example.engine.SanitizeResult
 import com.example.engine.ScreenGuardDetector
 import com.example.engine.ScreenGuardStatus
 import com.example.vpn.LocalFirewallVpnService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -85,8 +89,11 @@ private data class CounterBundle(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = LeakCordonRepository(application.applicationContext)
-    private val loadedRuleBundle = repository.getLocalRuleBundle()
+    private val loadedRuleBundle = MutableStateFlow(LocalRuleBundle())
     private val screenGuardDetector = ScreenGuardDetector(application.applicationContext)
+
+    private val _isStartupReady = MutableStateFlow(false)
+    val isStartupReady: StateFlow<Boolean> = _isStartupReady.asStateFlow()
 
     private val appSearchQuery = MutableStateFlow("")
     private val appFilterTab = MutableStateFlow(AppFilterTab.ALL)
@@ -140,8 +147,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = combine(
         dbFlow,
         countersFlow,
-        filterFlow
-    ) { db, counters, filters ->
+        filterFlow,
+        loadedRuleBundle
+    ) { db, counters, filters, ruleBundle ->
         MainUiState(
             settings = db.settings,
             appRules = db.apps,
@@ -152,7 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             leaksStoppedCount = counters.leaksStopped,
             totalTrafficCount = counters.totalTraffic,
             totalStrippedParams = counters.strippedParams,
-            ruleBundle = loadedRuleBundle,
+            ruleBundle = ruleBundle,
             screenGuardStatus = filters.screenGuard,
             appSearchQuery = filters.searchQuery,
             appFilterTab = filters.appFilter,
@@ -165,12 +173,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MainUiState(ruleBundle = loadedRuleBundle)
+        initialValue = MainUiState()
     )
 
     init {
         screenGuardDetector.startMonitoring()
-        viewModelScope.launch {
+        val warmUpJob = viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repository.getLocalRuleBundle() }.onSuccess { bundle ->
+                loadedRuleBundle.value = bundle
+            }
             if (!LocalFirewallVpnService.isTunnelActive) {
                 val snap = runCatching { repository.preferences.getSnapshot() }.getOrNull()
                 if (snap?.vpnCurrentlyRunning == true) {
@@ -179,6 +190,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         refreshInstalledApps()
+        viewModelScope.launch {
+            val startMs = SystemClock.elapsedRealtime()
+            warmUpJob.join()
+            val remaining = STARTUP_SPLASH_MIN_MS - (SystemClock.elapsedRealtime() - startMs)
+            if (remaining > 0L) {
+                delay(remaining)
+            }
+            _isStartupReady.value = true
+        }
     }
 
     override fun onCleared() {
@@ -308,6 +328,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleWebRtcStun(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setBlockWebRtcStunEnabled(enabled)
+            val snap = runCatching { repository.preferences.getSnapshot() }.getOrNull()
+            val safeActive = snap?.isPaymentSafeModeCurrentlyActive() == true
+            com.example.vpn.NativeEpollBridge.updateRuntimeFlags(
+                stunBlock = enabled && !safeActive,
+                clearConntrack = false
+            )
+            reloadVpnIfRunning()
+        }
+    }
+
+    fun updateSocks5Config(enabled: Boolean, host: String, port: Int) {
+        viewModelScope.launch {
+            repository.preferences.setSocks5ProxyConfig(enabled, host, port)
+            reloadVpnIfRunning()
+        }
+    }
+
     fun toggleStartOnBoot(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setStartOnBoot(enabled)
@@ -425,4 +465,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val customRules: List<CustomDomainRuleEntity>,
         val links: List<SanitizedLinkEntity>
     )
+
+    companion object {
+        private const val STARTUP_SPLASH_MIN_MS = 1500L
+    }
 }

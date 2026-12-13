@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WifiTetheringOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,6 +105,7 @@ fun CordonDashboardScreen(
     onToggleStrictBlocking: (Boolean) -> Unit,
     onToggleScreenOffLockdown: (Boolean) -> Unit,
     onToggleBlockDoHBypass: (Boolean) -> Unit,
+    onToggleWebRtcStun: (Boolean) -> Unit,
     onToggleStartOnBoot: (Boolean) -> Unit,
     onToggleOemTelemetryBlocking: (Boolean) -> Unit,
     onSetProtectionMode: (ProtectionMode) -> Unit,
@@ -277,6 +279,15 @@ fun CordonDashboardScreen(
                             checked = state.settings.blockDoHBypassEnabled,
                             onCheckedChange = onToggleBlockDoHBypass,
                             testTag = "toggle_block_doh_bypass"
+                        )
+                        ControlDivider()
+                        CordonToggleRow(
+                            title = "WebRTC & STUN Guard",
+                            subtitle = "Block UDP STUN probes (3478/5349/19302) & rotate TUN IPs",
+                            icon = Icons.Rounded.WifiTetheringOff,
+                            checked = state.settings.blockWebRtcStunEnabled,
+                            onCheckedChange = onToggleWebRtcStun,
+                            testTag = "toggle_webrtc_stun_guard"
                         )
                         ControlDivider()
                         CordonToggleRow(
@@ -804,6 +815,19 @@ private fun ShieldHeroSection(
                             text = "Zero-cloud · $totalRulesCount rules · $whitelistCount safelisted",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.testTag("engine_mode_badge")
+                    ) {
+                        Text(
+                            text = com.example.vpn.LocalFirewallVpnService.activeEngineModeLabel,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }

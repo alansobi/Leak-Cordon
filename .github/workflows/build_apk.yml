@@ -61,6 +61,17 @@ jobs:
             fi
           fi
 
+      - name: Install Android NDK & CMake for Native Epoll Engine
+        shell: bash
+        run: |
+          SDK_MANAGER="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDK_MANAGER" "cmake;3.22.1" "ndk;27.2.12479018"
+          else
+            echo "sdkmanager not found; falling back to Kotlin fast-path engine"
+          fi
+
       - name: Build Debug APK
         id: build_apk
         run: ./gradlew assembleDebug --stacktrace --info --no-daemon

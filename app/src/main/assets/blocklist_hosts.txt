@@ -2,7 +2,7 @@
 # Format: 0.0.0.0 <domain>
 
 # === 1. MOBILE IN-APP AD SDKs ===
-# AdMob / Google Mobile Ads
+# AdMob / Google Mobile Ads / Analytics
 0.0.0.0 googleads.g.doubleclick.net
 0.0.0.0 pagead2.googlesyndication.com
 0.0.0.0 tpc.googlesyndication.com
@@ -13,9 +13,14 @@
 0.0.0.0 fundingchoicesmessages.google.com
 0.0.0.0 app-measurement.com
 0.0.0.0 ade.googlesyndication.com
+0.0.0.0 pagead2.googleadservices.com
+0.0.0.0 googletagmanager.com
+0.0.0.0 www.googletagmanager.com
+0.0.0.0 googletagservices.com
 
 # Unity Ads
 0.0.0.0 unityads.unity3d.com
+0.0.0.0 ads.unity3d.com
 0.0.0.0 config.unityads.unity3d.com
 0.0.0.0 auction.unityads.unity3d.com
 0.0.0.0 adserver.unityads.unity3d.com
@@ -58,13 +63,14 @@
 0.0.0.0 da.chartboost.com
 0.0.0.0 mediation-sdk.chartboost.com
 
-# Meta Audience Network
+# Meta Audience Network / Facebook / Instagram
 0.0.0.0 an.facebook.com
 0.0.0.0 pixel.facebook.com
 0.0.0.0 connect.facebook.net
 0.0.0.0 analytics.facebook.com
 0.0.0.0 ep1.facebook.com
 0.0.0.0 graph.instagram.com
+0.0.0.0 logging.instagram.com
 
 # InMobi
 0.0.0.0 ads.inmobi.com
@@ -90,13 +96,16 @@
 0.0.0.0 sdk.mintegral.com
 0.0.0.0 adx.mintegral.com
 
-# Pangle / ByteDance Ads
+# Pangle / ByteDance / TikTok Ads
 0.0.0.0 api-access.pangolin-sdk-toutiao.com
 0.0.0.0 api16-access-gcp.pangle.io
 0.0.0.0 log-api.pangolin-sdk-toutiao.com
 0.0.0.0 sf16-fe-tos-sg.i18n-pglstatp.com
 0.0.0.0 analytics.tiktok.com
+0.0.0.0 ads-api.tiktok.com
+0.0.0.0 business-api.tiktok.com
 0.0.0.0 log-va.tiktokv.com
+0.0.0.0 log.byteoversea.com
 0.0.0.0 mon.byteoversea.com
 
 # Tapjoy, Fyber, Smaato, AdColony, MoPub
@@ -106,10 +115,22 @@
 0.0.0.0 service.fyber.com
 0.0.0.0 soma.smaato.net
 0.0.0.0 c29.smaato.net
+0.0.0.0 adc3-launch.adcolony.com
 0.0.0.0 ads30.adcolony.com
 0.0.0.0 events3.adcolony.com
+0.0.0.0 events3alt.adcolony.com
 0.0.0.0 wd.adcolony.com
 0.0.0.0 ads.mopub.com
+
+# Amazon Ads & Targeted Ad-Hosted S3 Buckets (excludes generic s3.amazonaws.com)
+0.0.0.0 aax.amazon-adsystem.com
+0.0.0.0 c.amazon-adsystem.com
+0.0.0.0 s.amazon-adsystem.com
+0.0.0.0 mads.amazon-adsystem.com
+0.0.0.0 adtago.s3.amazonaws.com
+0.0.0.0 analyticsengine.s3.amazonaws.com
+0.0.0.0 analytics.s3.amazonaws.com
+0.0.0.0 advice-ads.s3.amazonaws.com
 
 # === 2. WEB BANNER, POP-UP, VIDEO & NATIVE AD EXCHANGES ===
 0.0.0.0 doubleclick.net
@@ -121,9 +142,43 @@
 0.0.0.0 partner.googleadservices.com
 0.0.0.0 www.googleadservices.com
 0.0.0.0 google-analytics.com
+0.0.0.0 www.google-analytics.com
 0.0.0.0 ssl.google-analytics.com
 0.0.0.0 analytics.google.com
-0.0.0.0 www.googletagmanager.com
+
+# Media.net, Yahoo, AdTech, X/Twitter, Pinterest, LinkedIn, Reddit, Yandex, WordPress
+0.0.0.0 media.net
+0.0.0.0 static.media.net
+0.0.0.0 contextual.media.net
+0.0.0.0 analytics.yahoo.com
+0.0.0.0 geo.yahoo.com
+0.0.0.0 udcm.yahoo.com
+0.0.0.0 analytics.query.yahoo.com
+0.0.0.0 partnerads.ysm.yahoo.com
+0.0.0.0 log.fc.yahoo.com
+0.0.0.0 ads.yahoo.com
+0.0.0.0 gemini.yahoo.com
+0.0.0.0 adtech.yahooinc.com
+0.0.0.0 adserver.adtech.de
+0.0.0.0 static.ads-twitter.com
+0.0.0.0 ads-api.twitter.com
+0.0.0.0 analytics.twitter.com
+0.0.0.0 log.pinterest.com
+0.0.0.0 trk.pinterest.com
+0.0.0.0 ads.pinterest.com
+0.0.0.0 analytics.pointdrive.linkedin.com
+0.0.0.0 px.ads.linkedin.com
+0.0.0.0 events.reddit.com
+0.0.0.0 events.redditmedia.com
+0.0.0.0 appmetrica.yandex.ru
+0.0.0.0 adfstat.yandex.ru
+0.0.0.0 metrika.yandex.ru
+0.0.0.0 adfox.yandex.ru
+0.0.0.0 stats.wp.com
+0.0.0.0 pixel.wp.com
+0.0.0.0 freshmarketer.com
+0.0.0.0 claritybt.freshmarketer.com
+0.0.0.0 fwtracks.freshmarketer.com
 
 # Taboola & Outbrain
 0.0.0.0 cdn.taboola.com
@@ -132,10 +187,12 @@
 0.0.0.0 images.taboola.com
 0.0.0.0 widgets.outbrain.com
 0.0.0.0 log.outbrain.com
+0.0.0.0 log.outbrainimg.com
 0.0.0.0 sync.outbrain.com
 0.0.0.0 traffic.outbrain.com
 
 # PubMatic, Criteo, Rubicon, OpenX, AppNexus, Index Exchange
+0.0.0.0 pubmatic.com
 0.0.0.0 ads.pubmatic.com
 0.0.0.0 hbopenbid.pubmatic.com
 0.0.0.0 image2.pubmatic.com
@@ -143,18 +200,21 @@
 0.0.0.0 bidder.criteo.com
 0.0.0.0 gum.criteo.com
 0.0.0.0 static.criteo.net
+0.0.0.0 rubiconproject.com
 0.0.0.0 fastlane.rubiconproject.com
 0.0.0.0 pixel.rubiconproject.com
 0.0.0.0 eus.rubiconproject.com
+0.0.0.0 openx.net
 0.0.0.0 rtb.openx.net
 0.0.0.0 u.openx.net
+0.0.0.0 adnxs.com
 0.0.0.0 ib.adnxs.com
 0.0.0.0 mediation.adnxs.com
+0.0.0.0 casalemedia.com
 0.0.0.0 as-sec.casalemedia.com
 0.0.0.0 dsum-sec.casalemedia.com
 0.0.0.0 a.teads.tv
 0.0.0.0 t.teads.tv
-0.0.0.0 contextual.media.net
 0.0.0.0 trends.revcontent.com
 0.0.0.0 jsc.mgid.com
 0.0.0.0 servicer.mgid.com
@@ -165,11 +225,13 @@
 # Attribution, Fingerprinting & Session Replay / Heatmaps
 0.0.0.0 adjust.com
 0.0.0.0 app.adjust.com
+0.0.0.0 analytics.adjust.com
 0.0.0.0 s2s.adjust.com
 0.0.0.0 appsflyer.com
 0.0.0.0 app.appsflyer.com
 0.0.0.0 t.appsflyer.com
 0.0.0.0 launches.appsflyer.com
+0.0.0.0 events.appsflyer.com
 0.0.0.0 inapps.appsflyer.com
 0.0.0.0 branch.io
 0.0.0.0 api.branch.io
@@ -189,6 +251,7 @@
 0.0.0.0 api.fpjs.io
 0.0.0.0 scorecardresearch.com
 0.0.0.0 sb.scorecardresearch.com
+0.0.0.0 quantserve.com
 0.0.0.0 pixel.quantserve.com
 0.0.0.0 tags.bluekai.com
 0.0.0.0 dpm.demdex.net
@@ -219,6 +282,7 @@
 # Xiaomi / MIUI Telemetry
 0.0.0.0 tracking.miui.com
 0.0.0.0 tracking.intl.miui.com
+0.0.0.0 tracking.rus.miui.com
 0.0.0.0 data.mistat.xiaomi.com
 0.0.0.0 data.mistat.intl.xiaomi.com
 0.0.0.0 data.mistat.india.xiaomi.com
@@ -231,6 +295,8 @@
 0.0.0.0 config.samsungads.com
 0.0.0.0 events.samsungads.com
 0.0.0.0 metrics.samsung.com
+0.0.0.0 smetrics.samsung.com
+0.0.0.0 nmetrics.samsung.com
 0.0.0.0 diagmon-service.samsungdm.com
 0.0.0.0 ssdk.samsung.com
 0.0.0.0 samsungcloudsolution.com
@@ -239,6 +305,7 @@
 # OnePlus / Oppo / Realme / Vivo / Huawei Telemetry
 0.0.0.0 open.oneplus.net
 0.0.0.0 analytics.oneplus.cn
+0.0.0.0 click.oneplus.cn
 0.0.0.0 oppomobile.com
 0.0.0.0 data.ads.oppomobile.com
 0.0.0.0 ck.ads.oppomobile.com
@@ -246,6 +313,10 @@
 0.0.0.0 heytapmobi.com
 0.0.0.0 coloros.com
 0.0.0.0 realme.com
+0.0.0.0 iot-eu-logser.realme.com
+0.0.0.0 iot-logser.realme.com
+0.0.0.0 bdapi-ads.realmemobile.com
+0.0.0.0 bdapi-in-ads.realmemobile.com
 0.0.0.0 vivoglobal.com
 0.0.0.0 st.vivo.com.cn
 0.0.0.0 adlog.vivo.com.cn
@@ -255,22 +326,33 @@
 0.0.0.0 logservice.hicloud.com
 0.0.0.0 grs.hicloud.com
 
-# Microsoft / Apple / Crash & Device Telemetry
+# Microsoft / Bing / Apple / Crash & Device Telemetry
+0.0.0.0 bat.bing.com
+0.0.0.0 c.bing.com
 0.0.0.0 mobile.events.data.microsoft.com
+0.0.0.0 settings-win.data.microsoft.com
 0.0.0.0 vortex.data.microsoft.com
 0.0.0.0 watson.telemetry.microsoft.com
 0.0.0.0 in.appcenter.ms
+0.0.0.0 iadsdk.apple.com
+0.0.0.0 metrics.mzstatic.com
 0.0.0.0 metrics.icloud.com
+0.0.0.0 api-adservices.apple.com
+0.0.0.0 books-analytics-events.apple.com
+0.0.0.0 weather-analytics-events.apple.com
+0.0.0.0 notes-analytics-events.apple.com
 0.0.0.0 crashlytics.com
 0.0.0.0 e.crashlytics.com
 0.0.0.0 reports.crashlytics.com
 0.0.0.0 settings.crashlytics.com
+0.0.0.0 firebase-settings.crashlytics.com
 0.0.0.0 crashlyticsreports-pa.googleapis.com
 0.0.0.0 firebaselogging.googleapis.com
 0.0.0.0 bugsnag.com
 0.0.0.0 notify.bugsnag.com
 0.0.0.0 sessions.bugsnag.com
 0.0.0.0 sentry.io
+0.0.0.0 app.getsentry.com
 0.0.0.0 browser.sentry-cdn.com
 
 # Known Phishing, Adware & High-Abuse Hosting Traps

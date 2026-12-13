@@ -653,6 +653,91 @@ object DnsPacketParser {
         return null
     }
 
+    /**
+     * Routes DNS-over-TCP (RFC 1035 2-byte length framing) through a local SOCKS5 proxy (e.g., Orbot 127.0.0.1:9050)
+     * so DNS queries exit alongside proxied TCP traffic instead of leaking over ISP UDP DNS.
+     */
+    fun forwardDnsViaSocks5(
+        dnsQueryPayload: ByteArray,
+        socksHost: String,
+        socksPort: Int,
+        protectTcpSocket: (java.net.Socket) -> Boolean
+    ): ByteArray? {
+        for (targetDnsIp in CLEAN_UPSTREAM_DNS_LIST) {
+            val reply = runCatching {
+                java.net.Socket().use { sock ->
+                    if (!protectTcpSocket(sock)) return@use null
+                    sock.soTimeout = 2500
+                    sock.tcpNoDelay = true
+                    sock.connect(java.net.InetSocketAddress(socksHost, socksPort), 1500)
+                    val out = sock.getOutputStream()
+                    val inp = sock.getInputStream()
+
+                    // SOCKS5 Greeting
+                    out.write(Socks5WireCodec.buildGreeting())
+                    out.flush()
+                    val greetReply = ByteArray(2)
+                    if (inp.read(greetReply) < 2 || !Socks5WireCodec.isGreetingAccepted(greetReply, 2)) {
+                        return@use null
+                    }
+
+                    // SOCKS5 CONNECT to target DNS port 53
+                    val dnsBytes = InetAddress.getByName(targetDnsIp).address
+                    out.write(Socks5WireCodec.buildConnectRequest(dnsBytes, DNS_PORT))
+                    out.flush()
+                    val head = ByteArray(4)
+                    if (inp.read(head) < 4 || head[1] != 0x00.toByte()) return@use null
+                    val addrLen = when (head[3].toInt() and 0xFF) {
+                        0x01 -> 4 + 2
+                        0x04 -> 16 + 2
+                        0x03 -> {
+                            val dLen = inp.read()
+                            if (dLen < 0) return@use null
+                            dLen + 2
+                        }
+                        else -> 6
+                    }
+                    val skipBuf = ByteArray(addrLen)
+                    var skipped = 0
+                    while (skipped < addrLen) {
+                        val r = inp.read(skipBuf, skipped, addrLen - skipped)
+                        if (r <= 0) return@use null
+                        skipped += r
+                    }
+
+                    // RFC 1035 TCP DNS framing (2-byte big-endian length + query)
+                    val lenPrefix = byteArrayOf(
+                        ((dnsQueryPayload.size ushr 8) and 0xFF).toByte(),
+                        (dnsQueryPayload.size and 0xFF).toByte()
+                    )
+                    out.write(lenPrefix)
+                    out.write(dnsQueryPayload)
+                    out.flush()
+
+                    val lenHdr = ByteArray(2)
+                    var readLen = 0
+                    while (readLen < 2) {
+                        val r = inp.read(lenHdr, readLen, 2 - readLen)
+                        if (r <= 0) return@use null
+                        readLen += r
+                    }
+                    val respLen = ((lenHdr[0].toInt() and 0xFF) shl 8) or (lenHdr[1].toInt() and 0xFF)
+                    if (respLen < 12 || respLen > 4096) return@use null
+                    val resp = ByteArray(respLen)
+                    var totalRead = 0
+                    while (totalRead < respLen) {
+                        val r = inp.read(resp, totalRead, respLen - totalRead)
+                        if (r <= 0) return@use null
+                        totalRead += r
+                    }
+                    resp
+                }
+            }.getOrNull()
+            if (reply != null) return reply
+        }
+        return null
+    }
+
     fun buildTestIpv4UdpDnsQuery(
         domain: String,
         qType: Int = 1,

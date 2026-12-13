@@ -167,6 +167,11 @@ object BankingBypassManager {
             }
         }
 
+        if (settings.socks5ProxyEnabled) {
+            // Prevent routing loops when Orbot / Tor is used as local SOCKS5 upstream exit.
+            disallowed.addAll(ORBOT_EXCLUSION_PACKAGES)
+        }
+
         return TunnelAppPolicy(
             disallowedPackages = disallowed,
             internetBlockedPackages = internetBlocked,
@@ -175,6 +180,12 @@ object BankingBypassManager {
             adBlockDisabledPackages = adBlockDisabled
         )
     }
+
+    private val ORBOT_EXCLUSION_PACKAGES = setOf(
+        "org.torproject.android",
+        "org.torproject.android.alpha",
+        "org.torproject.torbrowser"
+    )
 
     fun applyExclusionsToVpnBuilder(
         builder: VpnService.Builder,

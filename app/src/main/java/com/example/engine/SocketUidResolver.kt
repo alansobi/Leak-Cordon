@@ -55,6 +55,13 @@ class SocketUidResolver(context: Context) {
             )
         }.getOrDefault(-1)
 
+        return resolveOwnerByUid(uid, appRuleMap)
+    }
+
+    fun resolveOwnerByUid(
+        uid: Int,
+        appRuleMap: Map<String, AppRuleEntity> = emptyMap()
+    ): ResolvedSocketOwner {
         if (uid <= 0) {
             return SYSTEM_FALLBACK
         }

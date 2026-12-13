@@ -7,6 +7,7 @@ import com.example.data.prefs.ProtectionMode
 import com.example.engine.DnsPacketParser
 import com.example.engine.IpPacketHeader
 import com.example.engine.RuleEngine
+import com.example.engine.Socks5WireCodec
 import com.example.engine.TlsSniInspector
 import java.io.Closeable
 import java.net.DatagramSocket
@@ -51,10 +52,11 @@ class TunSessionProxy(
 ) : Closeable {
 
     companion object {
-        private const val TCP_MSS = 1340
-        private const val MAX_TCP_SESSIONS = 512
-        private const val MAX_UDP_SESSIONS = 512
-        private const val MAX_OUTBOUND_QUEUE_BYTES = 512 * 1024
+        private const val TCP_MSS = 1440
+        private const val MAX_TCP_SESSIONS = 1024
+        private const val MAX_UDP_SESSIONS = 1024
+        private const val MAX_OUTBOUND_QUEUE_BYTES = 2 * 1024 * 1024
+        private const val SOCKET_BUFFER_BYTES = 2 * 1024 * 1024
 
         private const val FLAG_FIN = 0x01
         private const val FLAG_SYN = 0x02
@@ -70,6 +72,8 @@ class TunSessionProxy(
 
     private enum class TcpState {
         CONNECTING,
+        SOCKS5_GREETING,
+        SOCKS5_REQUEST,
         ESTABLISHED,
         CLOSING
     }
@@ -95,7 +99,8 @@ class TunSessionProxy(
         val channel: SocketChannel,
         val appName: String,
         val packageName: String,
-        val isAppAdBlockEnabled: Boolean
+        val isAppAdBlockEnabled: Boolean,
+        val useSocks5Proxy: Boolean = false
     ) : ProxySession() {
         var selectionKey: SelectionKey? = null
         var state: TcpState = TcpState.CONNECTING
@@ -105,6 +110,8 @@ class TunSessionProxy(
         var closingSinceMs: Long = 0L
         val outboundQueue = ArrayDeque<ByteBuffer>()
         var queuedBytes: Int = 0
+        val socksReplyBuf = ByteArray(64)
+        var socksReplyLen: Int = 0
         override var lastActivityMs: Long = System.currentTimeMillis()
 
         override fun closeQuietly() {
@@ -134,12 +141,13 @@ class TunSessionProxy(
     }
 
     private val closed = AtomicBoolean(false)
+    private val wakeupPending = AtomicBoolean(false)
     private val selector: Selector = Selector.open()
     private val pendingTasks = ConcurrentLinkedQueue<() -> Unit>()
     private val tcpSessions = ConcurrentHashMap<String, TcpSession>()
     private val udpSessions = ConcurrentHashMap<String, UdpSession>()
     private val tcpReadBuf = ByteArray(TCP_MSS)
-    private val udpReadBuf = ByteBuffer.allocate(2048)
+    private val udpReadBuf = ByteBuffer.allocateDirect(2048)
 
     private val selectorThread: Thread = thread(
         start = true,
@@ -189,19 +197,23 @@ class TunSessionProxy(
     private fun enqueueTask(task: () -> Unit) {
         if (closed.get()) return
         pendingTasks.add(task)
-        selector.wakeup()
+        if (wakeupPending.compareAndSet(false, true)) {
+            selector.wakeup()
+        }
     }
 
     private fun runSelectorLoop() {
         var lastSweepMs = System.currentTimeMillis()
         try {
             while (!closed.get()) {
+                wakeupPending.set(false)
                 drainPendingTasks()
                 if (closed.get()) break
 
                 selector.select(2000L)
                 if (closed.get()) break
 
+                wakeupPending.set(false)
                 drainPendingTasks()
 
                 val iter = selector.selectedKeys().iterator()
@@ -233,7 +245,7 @@ class TunSessionProxy(
 
     private fun drainPendingTasks() {
         var count = 0
-        while (count < 256) {
+        while (count < 1024) {
             val task = pendingTasks.poll() ?: break
             runCatching { task() }
             count++
@@ -304,7 +316,7 @@ class TunSessionProxy(
             updateTcpInterestOps(session)
         }
 
-        if (session.state == TcpState.CONNECTING) {
+        if (session.state != TcpState.ESTABLISHED) {
             return
         }
 
@@ -426,6 +438,8 @@ class TunSessionProxy(
             runCatching {
                 channel.socket().tcpNoDelay = true
                 channel.socket().soTimeout = 0
+                channel.socket().sendBufferSize = SOCKET_BUFFER_BYTES
+                channel.socket().receiveBufferSize = SOCKET_BUFFER_BYTES
             }
             if (!protectSocket(channel.socket())) {
                 runCatching { channel.close() }
@@ -433,7 +447,13 @@ class TunSessionProxy(
                 return
             }
 
-            val remoteAddr = InetSocketAddress(InetAddress.getByAddress(header.destIp), header.destPort)
+            val settings = getSettings()
+            val useSocks5 = settings.isSocks5ActiveValid()
+            val remoteAddr = if (useSocks5) {
+                InetSocketAddress(settings.socks5Host, settings.socks5Port)
+            } else {
+                InetSocketAddress(InetAddress.getByAddress(header.destIp), header.destPort)
+            }
             val connectedNow = channel.connect(remoteAddr)
 
             val initialSeq = Random.nextInt(1_000_000, 1_500_000_000).toLong() and 0xFFFFFFFFL
@@ -452,12 +472,17 @@ class TunSessionProxy(
                 channel = channel,
                 appName = appLabel,
                 packageName = ownerPkg,
-                isAppAdBlockEnabled = isAppAdBlockEnabled
+                isAppAdBlockEnabled = isAppAdBlockEnabled,
+                useSocks5Proxy = useSocks5
             )
 
             tcpSessions[keyStr] = session
             if (connectedNow) {
-                finishTcpConnectAndSendSynAck(session)
+                if (useSocks5) {
+                    beginSocks5Greeting(session)
+                } else {
+                    finishTcpConnectAndSendSynAck(session)
+                }
             } else {
                 session.state = TcpState.CONNECTING
                 session.selectionKey = channel.register(selector, SelectionKey.OP_CONNECT, session)
@@ -466,6 +491,20 @@ class TunSessionProxy(
             tcpSessions.remove(keyStr)
             runCatching { channel?.close() }
             DnsPacketParser.buildTcpRstResponse(header)?.let(writeToTun)
+        }
+    }
+
+    private fun beginSocks5Greeting(session: TcpSession) {
+        session.state = TcpState.SOCKS5_GREETING
+        session.socksReplyLen = 0
+        session.lastActivityMs = System.currentTimeMillis()
+        val greeting = ByteBuffer.wrap(Socks5WireCodec.buildGreeting())
+        session.channel.write(greeting)
+        val existingKey = session.selectionKey
+        if (existingKey != null && existingKey.isValid) {
+            existingKey.interestOps(SelectionKey.OP_READ)
+        } else {
+            session.selectionKey = session.channel.register(selector, SelectionKey.OP_READ, session)
         }
     }
 
@@ -496,6 +535,47 @@ class TunSessionProxy(
         try {
             if (key.isConnectable) {
                 if (session.channel.finishConnect()) {
+                    if (session.useSocks5Proxy) {
+                        beginSocks5Greeting(session)
+                    } else {
+                        finishTcpConnectAndSendSynAck(session)
+                    }
+                }
+                return
+            }
+
+            if (session.state == TcpState.SOCKS5_GREETING && key.isValid && key.isReadable) {
+                val bb = ByteBuffer.wrap(session.socksReplyBuf, session.socksReplyLen, 2 - session.socksReplyLen)
+                val read = session.channel.read(bb)
+                if (read < 0) {
+                    throw IllegalStateException("SOCKS5 proxy closed during greeting")
+                }
+                session.socksReplyLen += read
+                if (session.socksReplyLen >= 2) {
+                    if (!Socks5WireCodec.isGreetingAccepted(session.socksReplyBuf, session.socksReplyLen)) {
+                        throw IllegalStateException("SOCKS5 proxy rejected no-auth method")
+                    }
+                    session.state = TcpState.SOCKS5_REQUEST
+                    session.socksReplyLen = 0
+                    val req = Socks5WireCodec.buildConnectRequest(session.remoteIp, session.remotePort)
+                    session.channel.write(ByteBuffer.wrap(req))
+                }
+                return
+            }
+
+            if (session.state == TcpState.SOCKS5_REQUEST && key.isValid && key.isReadable) {
+                val avail = session.socksReplyBuf.size - session.socksReplyLen
+                val bb = ByteBuffer.wrap(session.socksReplyBuf, session.socksReplyLen, avail)
+                val read = session.channel.read(bb)
+                if (read < 0) {
+                    throw IllegalStateException("SOCKS5 proxy closed during connect")
+                }
+                session.socksReplyLen += read
+                val expectedLen = Socks5WireCodec.expectedConnectReplyLength(session.socksReplyBuf, session.socksReplyLen)
+                if (expectedLen != null && session.socksReplyLen >= expectedLen) {
+                    if (!Socks5WireCodec.isConnectSucceeded(session.socksReplyBuf, session.socksReplyLen)) {
+                        throw IllegalStateException("SOCKS5 connect refused")
+                    }
                     finishTcpConnectAndSendSynAck(session)
                 }
                 return
@@ -543,7 +623,7 @@ class TunSessionProxy(
 
     private fun pumpTcpInbound(session: TcpSession) {
         var iterations = 0
-        while (iterations < 8) {
+        while (iterations < 32) {
             iterations++
             val unacked = ((session.ourSeq - session.lastClientAck).toInt()).coerceAtLeast(0)
             val availableWindow = (session.clientWindow - unacked).coerceAtLeast(0)
@@ -604,6 +684,10 @@ class TunSessionProxy(
             key.interestOps(SelectionKey.OP_CONNECT)
             return
         }
+        if (session.state == TcpState.SOCKS5_GREETING || session.state == TcpState.SOCKS5_REQUEST) {
+            key.interestOps(SelectionKey.OP_READ)
+            return
+        }
 
         var ops = 0
         if (session.outboundQueue.isNotEmpty()) {
@@ -622,6 +706,10 @@ class TunSessionProxy(
         header: IpPacketHeader,
         payload: ByteArray
     ) {
+        // When SOCKS5/Orbot TCP exit mode is enabled, drop non-DNS UDP (e.g., QUIC/443) so browsers fail over to TCP over SOCKS5.
+        if (getSettings().isSocks5ActiveValid()) {
+            return
+        }
         var session = udpSessions[keyStr]
         if (session == null) {
             if (udpSessions.size >= MAX_UDP_SESSIONS) {
@@ -631,6 +719,10 @@ class TunSessionProxy(
             try {
                 channel = DatagramChannel.open()
                 channel.configureBlocking(false)
+                runCatching {
+                    channel.socket().sendBufferSize = SOCKET_BUFFER_BYTES
+                    channel.socket().receiveBufferSize = SOCKET_BUFFER_BYTES
+                }
                 if (!protectDatagramSocket(channel.socket())) {
                     runCatching { channel.close() }
                     return
@@ -668,7 +760,7 @@ class TunSessionProxy(
         if (!key.isReadable) return
         try {
             var count = 0
-            while (count < 8) {
+            while (count < 32) {
                 count++
                 udpReadBuf.clear()
                 val read = session.channel.read(udpReadBuf)
@@ -753,7 +845,8 @@ class TunSessionProxy(
             val entry = tcpIter.next()
             val s = entry.value
             val expired = when (s.state) {
-                TcpState.CONNECTING -> now - s.lastActivityMs > TCP_CONNECT_TIMEOUT_MS
+                TcpState.CONNECTING, TcpState.SOCKS5_GREETING, TcpState.SOCKS5_REQUEST ->
+                    now - s.lastActivityMs > TCP_CONNECT_TIMEOUT_MS
                 TcpState.CLOSING -> now - s.closingSinceMs > TCP_CLOSING_LINGER_MS
                 TcpState.ESTABLISHED -> {
                     val idle = now - s.lastActivityMs > TCP_IDLE_TIMEOUT_MS

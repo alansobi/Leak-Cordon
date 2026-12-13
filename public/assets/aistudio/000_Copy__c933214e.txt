@@ -1,0 +1,177 @@
+# === MISSED IN YOUR TEST (TURTLECUTE GAPS) ===
+# Amazon S3 Ads & Analytics
+adtago.s3.amazonaws.com
+analyticsengine.s3.amazonaws.com
+analytics.s3.amazonaws.com
+advice-ads.s3.amazonaws.com
+
+# Media.net & Google Ads
+static.media.net
+media.net
+pagead2.googleadservices.com
+
+# AdColony
+adc3-launch.adcolony.com
+events3alt.adcolony.com
+
+# FreshWorks & WordPress Stats
+freshmarketer.com
+claritybt.freshmarketer.com
+fwtracks.freshmarketer.com
+stats.wp.com
+pixel.wp.com
+
+# Sentry, LinkedIn & Reddit
+app.getsentry.com
+sentry.io
+analytics.pointdrive.linkedin.com
+px.ads.linkedin.com
+events.reddit.com
+events.redditmedia.com
+
+# Yandex & Realme / OEM Telemetry
+appmetrica.yandex.ru
+adfstat.yandex.ru
+metrika.yandex.ru
+adfox.yandex.ru
+bdapi-ads.realmemobile.com
+bdapi-in-ads.realmemobile.com
+iot-eu-logser.realme.com
+iot-logser.realme.com
+data.mistat.xiaomi.com
+data.mistat.india.xiaomi.com
+api.ad.xiaomi.com
+tracking.rus.miui.com
+click.oneplus.cn
+open.oneplus.net
+metrics.data.hicloud.com
+logservice.hicloud.com
+samsungads.com
+smetrics.samsung.com
+nmetrics.samsung.com
+
+# Yahoo
+analytics.yahoo.com
+geo.yahoo.com
+udcm.yahoo.com
+analytics.query.yahoo.com
+partnerads.ysm.yahoo.com
+log.fc.yahoo.com
+ads.yahoo.com
+gemini.yahoo.com
+adtech.yahooinc.com
+
+# Twitter / X & Pinterest
+static.ads-twitter.com
+ads-api.twitter.com
+analytics.twitter.com
+log.pinterest.com
+trk.pinterest.com
+ads.pinterest.com
+
+# Apple Analytics
+iadsdk.apple.com
+metrics.mzstatic.com
+metrics.icloud.com
+api-adservices.apple.com
+books-analytics-events.apple.com
+weather-analytics-events.apple.com
+notes-analytics-events.apple.com
+
+# === CORE AD NETWORKS & TRACKERS (FOR 95%+ TEST SCORES) ===
+# Google Ads & Analytics
+pagead2.googlesyndication.com
+tpc.googlesyndication.com
+adservice.google.com
+adservice.google.co.in
+googleads.g.doubleclick.net
+stats.g.doubleclick.net
+cm.g.doubleclick.net
+ad.doubleclick.net
+pubads.g.doubleclick.net
+securepubads.g.doubleclick.net
+www.google-analytics.com
+ssl.google-analytics.com
+analytics.google.com
+googletagmanager.com
+www.googletagmanager.com
+googletagservices.com
+firebase-settings.crashlytics.com
+app-measurement.com
+
+# Meta / Facebook / Instagram
+pixel.facebook.com
+an.facebook.com
+connect.facebook.net
+graph.instagram.com
+logging.instagram.com
+
+# TikTok / ByteDance
+log.byteoversea.com
+analytics.tiktok.com
+ads-api.tiktok.com
+business-api.tiktok.com
+mon.byteoversea.com
+
+# Microsoft / Bing / Clarity
+bat.bing.com
+c.bing.com
+clarity.ms
+www.clarity.ms
+vortex.data.microsoft.com
+settings-win.data.microsoft.com
+mobile.events.data.microsoft.com
+
+# Amazon Ads
+aax.amazon-adsystem.com
+c.amazon-adsystem.com
+s.amazon-adsystem.com
+mads.amazon-adsystem.com
+
+# Mobile Ad Networks & Attribution (AppsFlyer, Adjust, Unity, AppLovin, IronSource)
+app.adjust.com
+analytics.adjust.com
+launches.appsflyer.com
+t.appsflyer.com
+events.appsflyer.com
+ads.unity3d.com
+auction.unityads.unity3d.com
+webview.unityads.unity3d.com
+d.applovin.com
+rt.applovin.com
+ms.applovin.com
+init.supersonicads.com
+outcome-ssp.supersonicads.com
+ads.inmobi.com
+api.w.inmobi.com
+adserver.adtech.de
+cdn.taboola.com
+trc.taboola.com
+widgets.outbrain.com
+log.outbrainimg.com
+criteo.com
+static.criteo.net
+bidder.criteo.com
+rubiconproject.com
+fastlane.rubiconproject.com
+adnxs.com
+ib.adnxs.com
+pubmatic.com
+ads.pubmatic.com
+openx.net
+rtb.openx.net
+casalemedia.com
+as-sec.casalemedia.com
+scorecardresearch.com
+sb.scorecardresearch.com
+quantserve.com
+pixel.quantserve.com
+hotjar.com
+static.hotjar.com
+script.hotjar.com
+vars.hotjar.com
+api.mixpanel.com
+cdn.mxpnl.com
+api.segment.io
+cdn.segment.com
+api

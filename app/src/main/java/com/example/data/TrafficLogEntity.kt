@@ -13,6 +13,7 @@ enum class BlockReason {
     OEM_TELEMETRY,
     TRACKER_BLOCK,
     PHISHING_BLOCK,
+    WEBRTC_STUN,
     QUARANTINE,
     NETWORK_POLICY,
     APP_FIREWALL,

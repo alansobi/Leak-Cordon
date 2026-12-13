@@ -1,0 +1,33 @@
+To maintain full-packet inspection (SNI filtering, IP blocking, and WebRTC/STUN packet dropping) while hitting full 115+ Mbps 5G speeds, move the tun0 packet-forwarding loop out of the JVM and into a native C/C++ or Rust engine via JNI.
+Here is the exact architecture and optimization checklist to eliminate the 33 Mbps bottleneck:
+
+1. Architecture: Native epoll + Ring Buffer via JNI
+
+Instead of reading/writing packets in Kotlin/Java (which triggers GC pauses and JNI boundary crossings on every single 1,500-byte packet), hand the ParcelFileDescriptor (fd = vpnInterface.detachFd()) directly to native code:
+• Set tun0 to Non-Blocking: Use fcntl(fd, F_SETFL, O_NONBLOCK) in C/Rust so a single native thread can multiplex thousands of connections without blocking.
+• Use epoll Event Loop: Register the TUN file descriptor and all outbound protected sockets (VpnService.protect(socketFd)) in a single Linux epoll instance.
+• Pre-Allocate Flat Memory Pools: Allocate a fixed arena of packet buffers (e.g., 2,048 bytes × 1,024 slots) at startup. Never malloc/free inside the hot packet loop.
+• Increase TUN MTU: Set builder.setMtu(1500) (or 1420 if encapsulation is ever added) and increase socket send/receive buffers (SO_SNDBUF / SO_RCVBUF to 2MB–4MB) so TCP window scaling doesn't throttle 5G bursts.
+
+2. Zero-Copy Packet Inspection (Fast Path vs. Slow Path)
+
+Most packets in a high-speed download are established TCP data payloads (ACK/PSH) that do not need deep inspection.
+• Fast Path (98% of packets): Maintain a native hash table (conntrack map keyed by 5-tuple: srcIP, dstIP, srcPort, dstPort, proto). Once a flow is marked ALLOWED, forward subsequent packets immediately without parsing headers.
+• Slow Path (New flows only): Only inspect the first few packets of a flow:
+	• UDP Port 53: Parse DNS query -> check native Aho-Corasick / HashSet trie -> return NXDOMAIN or 0.0.0.0 immediately if blocked.
+	• UDP Ports 3478, 5349, 19302 (or STUN Magic Cookie 0x2112A442): Drop immediately to kill WebRTC local IP leaks without blocking standard HTTPS/QUIC traffic.
+	• TCP Port 443 (SYN / first PSH): Extract the TLS ClientHello SNI extension (offset parsing takes ~50 nanoseconds in C/Rust). If the SNI matches your blocklist, send a TCP RST packet back to the local app to fail fast without waiting for a timeout.
+
+3. Battle-Tested Native Stacks to Embed
+
+You don't have to write a TCP/IP state machine from scratch. You can compile one of these open-source native engines into an .so library for Android (arm64-v8a):
+• smoltcp (Rust) or lwIP (C): Lightweight user-space TCP/IP stacks used by production Android firewalls (like NetGuard and RethinkDNS) to translate TUN IP packets into standard protected Android sockets cleanly.
+• hev-socks5-tunnel (C): An ultra-lightweight, epoll-driven TUN-to-socket engine written in pure C with minimal RAM footprint, easily reaching 300+ Mbps on mobile devices.
+
+4. Bonus Fix: Randomize Your TUN Subnet
+
+While updating your native/VPN setup, stop hardcoding 10.111.222.1 and fd00:111:222::1. Generate a random RFC 1918 /30 subnet (e.g., 10.x.y.1) and a random ULA /126 IPv6 prefix each time the VPN starts so websites cannot fingerprint your app even if WebRTC is bypassed.
+If you want to start implementing this, let me know:
+• Whether you prefer Rust or C/C++ for the JNI layer
+• How your current code handles TCP connections (raw IP forwarding vs. a user-space TCP/IP stack like lwIP)
+I can provide a working epoll + TUN packet-loop template or SNI parser snippet.

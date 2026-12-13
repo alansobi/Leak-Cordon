@@ -155,6 +155,7 @@ class LeakCordonRepository(
             BlockReason.PHISHING_BLOCK -> "Phishing & Abuse"
             BlockReason.CNAME_CLOAK -> "CNAME Tracker"
             BlockReason.DOH_LEAK -> "Encrypted DNS Bypass"
+            BlockReason.WEBRTC_STUN -> "WebRTC STUN Leak"
             BlockReason.QUARANTINE -> "Quarantined App"
             BlockReason.NETWORK_POLICY -> "Network / Mode Policy"
             else -> attribution?.category

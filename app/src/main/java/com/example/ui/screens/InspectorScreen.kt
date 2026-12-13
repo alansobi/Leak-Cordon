@@ -228,6 +228,7 @@ private fun InspectorLogCard(
     val isOemBlocked = log.isBlocked && log.blockReason == BlockReason.OEM_TELEMETRY.name
     val isPhishingBlocked = log.isBlocked && log.blockReason == BlockReason.PHISHING_BLOCK.name
     val isTrackerBlocked = log.isBlocked && log.blockReason == BlockReason.TRACKER_BLOCK.name
+    val isWebRtcStunBlocked = log.isBlocked && log.blockReason == BlockReason.WEBRTC_STUN.name
 
     val statusLabel: String
     val statusColor: Color
@@ -239,6 +240,11 @@ private fun InspectorLogCard(
         }
         isPhishingBlocked -> {
             statusLabel = "Phishing"
+            statusColor = MaterialTheme.colorScheme.error
+            Icons.Rounded.WarningAmber
+        }
+        isWebRtcStunBlocked -> {
+            statusLabel = "WebRTC Leak"
             statusColor = MaterialTheme.colorScheme.error
             Icons.Rounded.WarningAmber
         }
@@ -269,6 +275,7 @@ private fun InspectorLogCard(
             BlockReason.REGEX_AD_PATTERN.name -> "Regex"
             BlockReason.IP_AD_RANGE.name -> "IP Drop"
             BlockReason.DOH_LEAK.name -> "DoH"
+            BlockReason.WEBRTC_STUN.name -> "STUN"
             BlockReason.OEM_TELEMETRY.name -> "OEM"
             BlockReason.TRACKER_BLOCK.name -> "Tracker"
             BlockReason.PHISHING_BLOCK.name -> "Phishing"

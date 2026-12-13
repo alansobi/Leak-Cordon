@@ -8,6 +8,11 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+val hasLocalCmake = sdkRootPath != null && File(sdkRootPath, "cmake").exists()
+val hasLocalNdk = sdkRootPath != null && File(sdkRootPath, "ndk").exists()
+val enableNativeBuild = (hasLocalCmake && hasLocalNdk) || (project.findProperty("enableNativeEngine") == "true")
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -20,6 +25,27 @@ android {
     versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("boolean", "NATIVE_EPOLL_COMPILED", enableNativeBuild.toString())
+
+    if (enableNativeBuild) {
+      ndk {
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+      }
+      externalNativeBuild {
+        cmake {
+          cppFlags += listOf("-std=c++17", "-O3", "-fno-exceptions", "-fno-rtti")
+        }
+      }
+    }
+  }
+
+  if (enableNativeBuild) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+        version = "3.22.1"
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -118,6 +144,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.core.splashscreen)
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)

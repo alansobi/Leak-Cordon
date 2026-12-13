@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -36,8 +37,12 @@ data class FirewallSettings(
     val strictTrackerBlocking: Boolean = true,
     val screenOffLockdownEnabled: Boolean = true,
     val blockDoHBypassEnabled: Boolean = true,
+    val blockWebRtcStunEnabled: Boolean = true,
     val startOnBoot: Boolean = true,
     val oemTelemetryBlockingEnabled: Boolean = true,
+    val socks5ProxyEnabled: Boolean = false,
+    val socks5Host: String = "127.0.0.1",
+    val socks5Port: Int = 9050,
     val protectionMode: ProtectionMode = ProtectionMode.BALANCED,
     val currentNetworkTransport: String = "WIFI",
     val packetsInspectedTotal: Long = 0L,
@@ -46,6 +51,10 @@ data class FirewallSettings(
     fun isPaymentSafeModeCurrentlyActive(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (!paymentBypassActive) return false
         return paymentBypassExpiresAt == 0L || nowMs < paymentBypassExpiresAt
+    }
+
+    fun isSocks5ActiveValid(): Boolean {
+        return socks5ProxyEnabled && socks5Host.isNotBlank() && socks5Port in 1..65535
     }
 }
 
@@ -60,8 +69,12 @@ class FirewallPreferences(private val context: Context) {
         val STRICT_TRACKER_BLOCKING = booleanPreferencesKey("strict_tracker_blocking")
         val SCREEN_OFF_LOCKDOWN = booleanPreferencesKey("screen_off_lockdown")
         val BLOCK_DOH_BYPASS = booleanPreferencesKey("block_doh_bypass")
+        val BLOCK_WEBRTC_STUN = booleanPreferencesKey("block_webrtc_stun")
         val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
         val OEM_TELEMETRY_BLOCKING = booleanPreferencesKey("oem_telemetry_blocking")
+        val SOCKS5_PROXY_ENABLED = booleanPreferencesKey("socks5_proxy_enabled")
+        val SOCKS5_HOST = stringPreferencesKey("socks5_host")
+        val SOCKS5_PORT = intPreferencesKey("socks5_port")
         val PROTECTION_MODE = stringPreferencesKey("protection_mode")
         val CURRENT_NETWORK_TRANSPORT = stringPreferencesKey("current_network_transport")
         val PACKETS_INSPECTED_TOTAL = longPreferencesKey("packets_inspected_total")
@@ -78,8 +91,12 @@ class FirewallPreferences(private val context: Context) {
             strictTrackerBlocking = prefs[Keys.STRICT_TRACKER_BLOCKING] ?: true,
             screenOffLockdownEnabled = prefs[Keys.SCREEN_OFF_LOCKDOWN] ?: true,
             blockDoHBypassEnabled = prefs[Keys.BLOCK_DOH_BYPASS] ?: true,
+            blockWebRtcStunEnabled = prefs[Keys.BLOCK_WEBRTC_STUN] ?: true,
             startOnBoot = prefs[Keys.START_ON_BOOT] ?: true,
             oemTelemetryBlockingEnabled = prefs[Keys.OEM_TELEMETRY_BLOCKING] ?: true,
+            socks5ProxyEnabled = prefs[Keys.SOCKS5_PROXY_ENABLED] ?: false,
+            socks5Host = prefs[Keys.SOCKS5_HOST]?.takeIf { it.isNotBlank() } ?: "127.0.0.1",
+            socks5Port = (prefs[Keys.SOCKS5_PORT] ?: 9050).coerceIn(1, 65535),
             protectionMode = ProtectionMode.fromStored(prefs[Keys.PROTECTION_MODE]),
             currentNetworkTransport = prefs[Keys.CURRENT_NETWORK_TRANSPORT] ?: "WIFI",
             packetsInspectedTotal = prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L,
@@ -125,12 +142,26 @@ class FirewallPreferences(private val context: Context) {
         context.firewallDataStore.edit { it[Keys.BLOCK_DOH_BYPASS] = enabled }
     }
 
+    suspend fun setBlockWebRtcStunEnabled(enabled: Boolean) {
+        context.firewallDataStore.edit { it[Keys.BLOCK_WEBRTC_STUN] = enabled }
+    }
+
     suspend fun setStartOnBoot(enabled: Boolean) {
         context.firewallDataStore.edit { it[Keys.START_ON_BOOT] = enabled }
     }
 
     suspend fun setOemTelemetryBlockingEnabled(enabled: Boolean) {
         context.firewallDataStore.edit { it[Keys.OEM_TELEMETRY_BLOCKING] = enabled }
+    }
+
+    suspend fun setSocks5ProxyConfig(enabled: Boolean, host: String, port: Int) {
+        val cleanHost = host.trim().ifEmpty { "127.0.0.1" }
+        val cleanPort = port.coerceIn(1, 65535)
+        context.firewallDataStore.edit {
+            it[Keys.SOCKS5_PROXY_ENABLED] = enabled
+            it[Keys.SOCKS5_HOST] = cleanHost
+            it[Keys.SOCKS5_PORT] = cleanPort
+        }
     }
 
     suspend fun setProtectionMode(mode: ProtectionMode) {
