@@ -6,18 +6,17 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,16 +24,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Android
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SignalCellularAlt
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -45,20 +38,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +77,13 @@ fun AppsFirewallScreen(
     onRefreshApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var selectedPackageName by remember { mutableStateOf<String?>(null) }
+
+    val selectedApp = remember(selectedPackageName, state.appRules) {
+        selectedPackageName?.let { pkg -> state.appRules.firstOrNull { it.packageName == pkg } }
+    }
+
     val quarantinedCount = remember(state.appRules) {
         state.appRules.count { it.isQuarantined }
     }
@@ -105,6 +104,33 @@ fun AppsFirewallScreen(
         }
     }
 
+    selectedApp?.let { app ->
+        val isAutoDetectedBanking = remember(app.packageName, app.appName, state.ruleBundle.bankingPackages) {
+            BankingBypassManager.isBankingOrGovernmentApp(
+                packageName = app.packageName,
+                appLabel = app.appName,
+                allowlist = state.ruleBundle.bankingPackages
+            )
+        }
+        val appIcon = remember(app.packageName) {
+            runCatching {
+                drawableToImageBitmap(context.packageManager.getApplicationIcon(app.packageName))
+            }.getOrNull()
+        }
+        AppFirewallDetailDialog(
+            app = app,
+            appIcon = appIcon,
+            isAutoDetectedBanking = isAutoDetectedBanking,
+            onDismiss = { selectedPackageName = null },
+            onSetBypass = { onSetBypassForBanking(app.packageName, it) },
+            onSetInternetBlocked = { onSetInternetBlocked(app.packageName, it) },
+            onSetAllowWifi = { onSetAllowWifi(app.packageName, it) },
+            onSetAllowMobileData = { onSetAllowMobileData(app.packageName, it) },
+            onSetBlockWhenScreenOff = { onSetBlockWhenScreenOff(app.packageName, it) },
+            onApproveQuarantine = { onSetQuarantined(app.packageName, false) }
+        )
+    }
+
     Column(
         modifier = modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -113,12 +139,12 @@ fun AppsFirewallScreen(
             modifier = Modifier
                 .widthIn(max = 840.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
@@ -133,7 +159,7 @@ fun AppsFirewallScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
-                    placeholder = { Text("Search apps or packages") },
+                    placeholder = { Text("Search apps or package IDs") },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -151,7 +177,7 @@ fun AppsFirewallScreen(
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ),
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(48.dp)
                         .testTag("apps_refresh_button")
                 ) {
                     Icon(
@@ -218,7 +244,7 @@ fun AppsFirewallScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerLow),
                         contentAlignment = Alignment.Center
@@ -227,7 +253,7 @@ fun AppsFirewallScreen(
                             imageVector = Icons.Rounded.Android,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                     Text(
@@ -240,7 +266,7 @@ fun AppsFirewallScreen(
                     )
                     Text(
                         text = if (state.appFilterTab == AppFilterTab.QUARANTINED) {
-                            "Newly installed non-banking apps stay offline here until you approve them."
+                            "Newly installed non-banking apps stay offline until approved."
                         } else {
                             "Try clearing the search query or switching filter tabs."
                         },
@@ -252,11 +278,35 @@ fun AppsFirewallScreen(
                 }
             }
         } else {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "PACKAGES · ${filteredApps.size} LISTED",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "TAP APP TO CONFIGURE",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                )
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                modifier = Modifier
+                    .widthIn(max = 840.dp)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 items(filteredApps, key = { it.packageName }) { app ->
                     val isAutoDetectedBanking = remember(
@@ -270,15 +320,16 @@ fun AppsFirewallScreen(
                             allowlist = state.ruleBundle.bankingPackages
                         )
                     }
-                    AppFirewallCard(
+                    AppFirewallLogRow(
                         app = app,
                         isAutoDetectedBanking = isAutoDetectedBanking,
-                        onSetBypass = { onSetBypassForBanking(app.packageName, it) },
-                        onSetInternetBlocked = { onSetInternetBlocked(app.packageName, it) },
-                        onSetAllowWifi = { onSetAllowWifi(app.packageName, it) },
-                        onSetAllowMobileData = { onSetAllowMobileData(app.packageName, it) },
-                        onSetBlockWhenScreenOff = { onSetBlockWhenScreenOff(app.packageName, it) },
+                        onClick = { selectedPackageName = app.packageName },
                         onApproveQuarantine = { onSetQuarantined(app.packageName, false) }
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
                 }
             }
@@ -287,369 +338,147 @@ fun AppsFirewallScreen(
 }
 
 @Composable
-private fun AppFirewallCard(
+private fun AppFirewallLogRow(
     app: AppRuleEntity,
     isAutoDetectedBanking: Boolean,
-    onSetBypass: (Boolean) -> Unit,
-    onSetInternetBlocked: (Boolean) -> Unit,
-    onSetAllowWifi: (Boolean) -> Unit,
-    onSetAllowMobileData: (Boolean) -> Unit,
-    onSetBlockWhenScreenOff: (Boolean) -> Unit,
+    onClick: () -> Unit,
     onApproveQuarantine: () -> Unit
 ) {
     val context = LocalContext.current
     val appIconBitmap = remember(app.packageName) {
         runCatching {
-            val drawable = context.packageManager.getApplicationIcon(app.packageName)
-            drawableToImageBitmap(drawable)
+            drawableToImageBitmap(context.packageManager.getApplicationIcon(app.packageName))
         }.getOrNull()
     }
 
     val effectiveBypass = isAutoDetectedBanking || app.isBypassedForBanking
-    val effectiveWifiAllowed = !app.isInternetBlocked && !app.isQuarantined && app.allowWifi
-    val effectiveMobileAllowed = !app.isInternetBlocked && !app.isQuarantined && app.allowMobileData
+    val effectiveWifi = !app.isInternetBlocked && !app.isQuarantined && app.allowWifi
+    val effectiveMobile = !app.isInternetBlocked && !app.isQuarantined && app.allowMobileData
 
-    val cardColor = when {
-        app.isQuarantined -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f)
-        app.isInternetBlocked -> MaterialTheme.colorScheme.error.copy(alpha = 0.07f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
-    }
-
-    Surface(
-        modifier = Modifier
-            .widthIn(max = 840.dp)
-            .fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = cardColor
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (appIconBitmap != null) {
-                    Image(
-                        bitmap = appIconBitmap,
-                        contentDescription = "${app.appName} icon",
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Android,
-                            contentDescription = "${app.appName} icon",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = app.appName,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (app.isQuarantined) {
-                            StatusBadge(
-                                text = "Quarantined",
-                                icon = Icons.Rounded.NewReleases,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        } else if (effectiveBypass) {
-                            StatusBadge(
-                                text = if (isAutoDetectedBanking) "Banking" else "Bypass",
-                                icon = Icons.Rounded.AccountBalance,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                    }
-                    Text(
-                        text = app.packageName,
-                        fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+    val statusCode: String
+    val statusColor: Color
+    when {
+        app.isQuarantined -> {
+            statusCode = "QUARANTINE"
+            statusColor = MaterialTheme.colorScheme.tertiary
+        }
+        effectiveBypass -> {
+            statusCode = if (isAutoDetectedBanking) "BANKING" else "BYPASS"
+            statusColor = MaterialTheme.colorScheme.tertiary
+        }
+        app.isInternetBlocked || (!effectiveWifi && !effectiveMobile) -> {
+            statusCode = "DENIED"
+            statusColor = MaterialTheme.colorScheme.error
+        }
+        else -> {
+            val parts = buildList {
+                if (effectiveWifi) add("WIFI")
+                if (effectiveMobile) add("CELL")
+                if (app.blockWhenScreenOff) add("SLEEP-OFF")
             }
-
-            if (app.isQuarantined) {
-                Surface(
-                    color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Held offline until approved",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = onApproveQuarantine,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("app_approve_quarantine_${app.packageName}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Allow",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                NetGuardControlChip(
-                    label = "Wi-Fi",
-                    icon = Icons.Rounded.Wifi,
-                    active = effectiveWifiAllowed,
-                    enabled = !isAutoDetectedBanking && !app.isInternetBlocked && !app.isQuarantined,
-                    activeColor = MaterialTheme.colorScheme.primary,
-                    onClick = { onSetAllowWifi(!app.allowWifi) },
-                    testTag = "app_wifi_${app.packageName}",
-                    modifier = Modifier.weight(1f)
-                )
-                NetGuardControlChip(
-                    label = "Mobile",
-                    icon = Icons.Rounded.SignalCellularAlt,
-                    active = effectiveMobileAllowed,
-                    enabled = !isAutoDetectedBanking && !app.isInternetBlocked && !app.isQuarantined,
-                    activeColor = MaterialTheme.colorScheme.secondary,
-                    onClick = { onSetAllowMobileData(!app.allowMobileData) },
-                    testTag = "app_mobile_${app.packageName}",
-                    modifier = Modifier.weight(1f)
-                )
-                NetGuardControlChip(
-                    label = "Screen-Off",
-                    icon = Icons.Rounded.Bedtime,
-                    active = app.blockWhenScreenOff,
-                    enabled = !isAutoDetectedBanking,
-                    activeColor = MaterialTheme.colorScheme.error,
-                    onClick = { onSetBlockWhenScreenOff(!app.blockWhenScreenOff) },
-                    testTag = "app_screen_off_${app.packageName}",
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                AppRuleSwitchRow(
-                    label = if (isAutoDetectedBanking) {
-                        "Banking / UPI Bypass (Locked)"
-                    } else {
-                        "Banking / UPI Bypass"
-                    },
-                    checked = effectiveBypass,
-                    enabled = !isAutoDetectedBanking,
-                    locked = isAutoDetectedBanking,
-                    accent = MaterialTheme.colorScheme.tertiary,
-                    onCheckedChange = onSetBypass,
-                    testTag = "app_bypass_${app.packageName}"
-                )
-
-                if (!isAutoDetectedBanking) {
-                    AppRuleSwitchRow(
-                        label = "Block All Internet",
-                        checked = app.isInternetBlocked,
-                        enabled = true,
-                        locked = false,
-                        accent = MaterialTheme.colorScheme.error,
-                        onCheckedChange = onSetInternetBlocked,
-                        testTag = "app_block_${app.packageName}"
-                    )
-                }
+            statusCode = parts.joinToString("+")
+            statusColor = if (effectiveWifi && effectiveMobile) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.secondary
             }
         }
     }
-}
 
-@Composable
-private fun StatusBadge(
-    text: String,
-    icon: ImageVector,
-    color: Color
-) {
-    Surface(
-        color = color.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(999.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = text,
-                tint = color,
-                modifier = Modifier.size(11.dp)
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = color,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
-}
-
-@Composable
-private fun NetGuardControlChip(
-    label: String,
-    icon: ImageVector,
-    active: Boolean,
-    enabled: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier
-) {
-    val containerColor = if (active) {
-        activeColor.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainer
-    }
-    val contentColor = if (active) {
-        activeColor
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .alpha(if (enabled) 1f else 0.5f)
-            .testTag(testTag),
-        shape = MaterialTheme.shapes.small,
-        color = containerColor
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = "$label ${if (active) "On" else "Off"}",
-                tint = contentColor,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = contentColor,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppRuleSwitchRow(
-    label: String,
-    checked: Boolean,
-    enabled: Boolean,
-    locked: Boolean,
-    accent: Color,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String
-) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .minimumInteractiveComponentSize(),
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp)
+            .testTag("app_row_${app.packageName}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (locked) {
+        if (appIconBitmap != null) {
+            Image(
+                bitmap = appIconBitmap,
+                contentDescription = "${app.appName} icon",
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = "Locked",
-                    tint = accent,
-                    modifier = Modifier.size(14.dp)
+                    imageVector = Icons.Rounded.Android,
+                    contentDescription = "${app.appName} icon",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
             }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                text = app.appName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val hitsSuffix = if (app.blockedCount > 0) " · ${app.blockedCount} blocked" else ""
+            Text(
+                text = "${app.packageName}$hitsSuffix",
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-        Switch(
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = accent,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                uncheckedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag(testTag)
-        )
+
+        if (app.isQuarantined) {
+            FilledTonalButton(
+                onClick = onApproveQuarantine,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 40.dp)
+                    .testTag("app_approve_quarantine_${app.packageName}")
+            ) {
+                Text("Allow", maxLines = 1, softWrap = false)
+            }
+        } else {
+            Surface(
+                color = statusColor.copy(alpha = 0.13f),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = statusCode,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColor,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Configure ${app.appName}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 

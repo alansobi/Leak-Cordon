@@ -2,20 +2,15 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +18,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,16 +35,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
@@ -62,6 +57,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -72,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -95,7 +92,13 @@ import com.example.data.prefs.ProtectionMode
 import com.example.ui.MainUiState
 import com.example.ui.theme.JetBrainsMonoFamily
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+private data class PolicyInfoPayload(
+    val title: String,
+    val description: String,
+    val technicalNote: String
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CordonDashboardScreen(
     state: MainUiState,
@@ -121,52 +124,63 @@ fun CordonDashboardScreen(
     }
 
     var probeText by remember { mutableStateOf("googleads.g.doubleclick.net") }
+    var activePolicyInfo by remember { mutableStateOf<PolicyInfoPayload?>(null) }
+    var showProbeDialog by remember { mutableStateOf(false) }
+
+    activePolicyInfo?.let { info ->
+        PolicyDetailDialog(
+            title = info.title,
+            description = info.description,
+            technicalNote = info.technicalNote,
+            onDismiss = { activePolicyInfo = null }
+        )
+    }
+
+    if (showProbeDialog) {
+        state.lastProbeVerdict?.let { verdict ->
+            ProbeVerdictDialog(
+                verdict = verdict,
+                onDismiss = { showProbeDialog = false }
+            )
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (state.screenGuardStatus.isVirtualDisplayActive) {
             item {
-                Surface(
+                Row(
                     modifier = Modifier
                         .widthIn(max = 840.dp)
-                        .fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ScreenShare,
-                            contentDescription = "Screen Sharing Detected",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Screen sharing active",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                text = "${state.screenGuardStatus.activeDisplayNames.joinToString(", ")} detected. Pause casting before banking.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ScreenShare,
+                        contentDescription = "Screen Sharing Detected",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Screen share active (${state.screenGuardStatus.activeDisplayNames.joinToString(", ")}). Pause before banking.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
         }
 
         if (quarantinedCount > 0) {
             item {
-                QuarantinedAppsAlertBanner(
+                QuarantinedAppsAlertStrip(
                     quarantinedCount = quarantinedCount,
                     onReviewClick = onReviewQuarantined
                 )
@@ -184,125 +198,205 @@ fun CordonDashboardScreen(
             )
         }
 
+        // Split telemetry bar (compact developer readout)
         item {
-            Row(
+            Surface(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow
             ) {
-                MetricTile(
-                    title = "Ads Blocked",
-                    value = state.adsBlockedCount.toString(),
-                    accent = MaterialTheme.colorScheme.tertiary,
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("metric_ads_blocked")
-                )
-                MetricTile(
-                    title = "Trackers & Leaks",
-                    value = state.leaksStoppedCount.toString(),
-                    accent = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("metric_leaks_stopped")
-                )
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactTelemetryCell(
+                        label = "ADS BLOCKED",
+                        value = state.adsBlockedCount.toString(),
+                        accent = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("metric_ads_blocked")
+                    )
+                    VerticalDivider(
+                        modifier = Modifier.height(34.dp),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                    CompactTelemetryCell(
+                        label = "TRACKERS & LEAKS",
+                        value = state.leaksStoppedCount.toString(),
+                        accent = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("metric_leaks_stopped")
+                    )
+                }
             }
         }
 
+        // Protection Mode segmented bar + live transport indicator
         item {
-            ProtectionModeSelectorCard(
+            ProtectionModeStrip(
                 selectedMode = state.settings.protectionMode,
                 currentNetworkTransport = state.settings.currentNetworkTransport,
-                onSelectMode = onSetProtectionMode
+                onSelectMode = onSetProtectionMode,
+                onInspectMode = {
+                    val note = when (state.settings.protectionMode) {
+                        ProtectionMode.BALANCED ->
+                            "MODE=BALANCED | 4-layer DNS+SNI+CNAME+CIDR filtering | Per-app Wi-Fi/Cell + Banking auto-bypass"
+                        ProtectionMode.STRICT_LOCKDOWN ->
+                            "MODE=STRICT_LOCKDOWN | Forces OEM telemetry block + silences non-banking background traffic"
+                        ProtectionMode.PUBLIC_WIFI_GUARD ->
+                            "MODE=PUBLIC_WIFI_GUARD | Drops plaintext TCP/80 HTTP on Wi-Fi while filtering all DNS"
+                    }
+                    activePolicyInfo = PolicyInfoPayload(
+                        title = "Protection Mode: ${state.settings.protectionMode.label}",
+                        description = "Switch profiles anytime. Rules apply immediately on the local TUN tunnel without dropping active banking flows.",
+                        technicalNote = note
+                    )
+                }
             )
         }
 
+        // Shield Policy Controls as clean log/policy rows (tap label for technical dialog)
         item {
             Column(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxWidth()
             ) {
-                SectionLabel(text = "Shield Controls")
+                SectionMiniHeader(
+                    left = "POLICY CONTROLS",
+                    right = "TAP LABEL FOR DETAILS"
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        CordonToggleRow(
+                PolicyLogToggleRow(
+                    title = "OEM Telemetry Guard",
+                    tag = "${bundle.oemTelemetryHosts.size} hosts",
+                    icon = Icons.Rounded.PhoneAndroid,
+                    checked = state.settings.oemTelemetryBlockingEnabled,
+                    onCheckedChange = onToggleOemTelemetryBlocking,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "OEM & Manufacturer Telemetry",
-                            subtitle = if (state.settings.oemTelemetryBlockingEnabled) {
-                                "Blocking ${bundle.oemTelemetryHosts.size} device analytics hosts"
-                            } else {
-                                "Permitted — tap to block manufacturer tracking"
-                            },
-                            icon = Icons.Rounded.PhoneAndroid,
-                            checked = state.settings.oemTelemetryBlockingEnabled,
-                            onCheckedChange = onToggleOemTelemetryBlocking,
-                            testTag = "toggle_oem_telemetry"
+                            description = "Blocks regional vendor analytics across Xiaomi/MIUI, Huawei/Honor, Oppo/ColorOS, Realme/HeyTap, Vivo, OnePlus, and Samsung.",
+                            technicalNote = "LAYER=OEM_TELEMETRY | ${bundle.oemTelemetryHosts.size} domains + suffix wildcard match"
                         )
-                        ControlDivider()
-                        CordonToggleRow(
+                    },
+                    testTag = "toggle_oem_telemetry"
+                )
+                PolicyHairlineDivider()
+
+                PolicyLogToggleRow(
+                    title = "Strict Ad & IP Filter",
+                    tag = "Regex + CNAME + CIDR",
+                    icon = Icons.Rounded.Security,
+                    checked = state.settings.strictTrackerBlocking,
+                    onCheckedChange = onToggleStrictBlocking,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "Aggressive Ad & IP Filtering",
-                            subtitle = "Match rotating ad subdomains, CNAME cloaks & ad CIDRs",
-                            icon = Icons.Rounded.Security,
-                            checked = state.settings.strictTrackerBlocking,
-                            onCheckedChange = onToggleStrictBlocking,
-                            testTag = "toggle_strict_blocking"
+                            description = "Enables regex subdomain pattern matching, CNAME cloaking unwrapper, and dedicated ad-server CIDR packet drops.",
+                            technicalNote = "REGEX=${bundle.regexAdPatterns.size} | CNAME=${bundle.cnameCloakRoots.size} | CIDRS=${bundle.cidrAdRanges.size}"
                         )
-                        ControlDivider()
-                        CordonToggleRow(
+                    },
+                    testTag = "toggle_strict_blocking"
+                )
+                PolicyHairlineDivider()
+
+                PolicyLogToggleRow(
+                    title = "Screen-Off Lockdown",
+                    tag = "Background",
+                    icon = Icons.Rounded.Bedtime,
+                    checked = state.settings.screenOffLockdownEnabled,
+                    onCheckedChange = onToggleScreenOffLockdown,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "Screen-Off Lockdown",
-                            subtitle = "Silence background trackers while the display is off",
-                            icon = Icons.Rounded.Bedtime,
-                            checked = state.settings.screenOffLockdownEnabled,
-                            onCheckedChange = onToggleScreenOffLockdown,
-                            testTag = "toggle_screen_off_lockdown"
+                            description = "Drops non-whitelisted background sockets and analytics beacons whenever the device screen turns off.",
+                            technicalNote = "TRIGGER=ACTION_SCREEN_OFF | Essential push (FCM/mtalk) and banking apps remain excluded."
                         )
-                        ControlDivider()
-                        CordonToggleRow(
+                    },
+                    testTag = "toggle_screen_off_lockdown"
+                )
+                PolicyHairlineDivider()
+
+                PolicyLogToggleRow(
+                    title = "Banking & UPI Bypass",
+                    tag = "${bundle.bankingPackages.size} pkgs",
+                    icon = Icons.Rounded.AccountBalance,
+                    checked = state.settings.bankingAutoBypass,
+                    onCheckedChange = onToggleBankingAutoBypass,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "Banking & UPI Auto-Bypass",
-                            subtitle = "Route banking and payment apps directly outside VPN",
-                            icon = Icons.Rounded.AccountBalance,
-                            checked = state.settings.bankingAutoBypass,
-                            onCheckedChange = onToggleBankingAutoBypass,
-                            testTag = "toggle_banking_auto_bypass"
+                            description = "Routes verified banking, UPI, and government identity apps directly outside VpnService to preserve Play Integrity and TLS pinning.",
+                            technicalNote = "BYPASS_MODE=VpnService.Builder.addDisallowedApplication()"
                         )
-                        ControlDivider()
-                        CordonToggleRow(
+                    },
+                    testTag = "toggle_banking_auto_bypass"
+                )
+                PolicyHairlineDivider()
+
+                PolicyLogToggleRow(
+                    title = "Block DoT / DoH Bypass",
+                    tag = "TCP/853 + DoH",
+                    icon = Icons.Rounded.Shield,
+                    checked = state.settings.blockDoHBypassEnabled,
+                    onCheckedChange = onToggleBlockDoHBypass,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "Block DoT / DoH Bypass",
-                            subtitle = "Close port 853 and public encrypted DNS resolvers",
-                            icon = Icons.Rounded.Shield,
-                            checked = state.settings.blockDoHBypassEnabled,
-                            onCheckedChange = onToggleBlockDoHBypass,
-                            testTag = "toggle_block_doh_bypass"
+                            description = "Closes port 853 (DNS-over-TLS) and known public DoH resolvers so apps cannot bypass local DNS filtering.",
+                            technicalNote = "PORTS=TCP/UDP:853 | DOH_ENDPOINTS=${bundle.dohLeakDomains.size} | RCODE=RST/SERVFAIL"
                         )
-                        ControlDivider()
-                        CordonToggleRow(
+                    },
+                    testTag = "toggle_block_doh_bypass"
+                )
+                PolicyHairlineDivider()
+
+                PolicyLogToggleRow(
+                    title = "WebRTC & STUN Guard",
+                    tag = "UDP STUN + TUN IP",
+                    icon = Icons.Rounded.WifiTetheringOff,
+                    checked = state.settings.blockWebRtcStunEnabled,
+                    onCheckedChange = onToggleWebRtcStun,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "WebRTC & STUN Guard",
-                            subtitle = "Block UDP STUN probes (3478/5349/19302) & rotate TUN IPs",
-                            icon = Icons.Rounded.WifiTetheringOff,
-                            checked = state.settings.blockWebRtcStunEnabled,
-                            onCheckedChange = onToggleWebRtcStun,
-                            testTag = "toggle_webrtc_stun_guard"
+                            description = "Drops UDP STUN probes to stop browsers exposing virtual/local interfaces and rotates ephemeral RFC 1918 /30 + ULA /126 TUN subnets every session.",
+                            technicalNote = "PORTS=3478,5349,19302 | COOKIE=0x2112A442 (RFC 5389) | EPHEMERAL_TUN=ON"
                         )
-                        ControlDivider()
-                        CordonToggleRow(
+                    },
+                    testTag = "toggle_webrtc_stun_guard"
+                )
+                PolicyHairlineDivider()
+
+                PolicyLogToggleRow(
+                    title = "Start on Boot",
+                    tag = "BootReceiver",
+                    icon = Icons.Rounded.RestartAlt,
+                    checked = state.settings.startOnBoot,
+                    onCheckedChange = onToggleStartOnBoot,
+                    onOpenInfo = {
+                        activePolicyInfo = PolicyInfoPayload(
                             title = "Start on Boot",
-                            subtitle = "Restore local firewall automatically after reboot",
-                            icon = Icons.Rounded.RestartAlt,
-                            checked = state.settings.startOnBoot,
-                            onCheckedChange = onToggleStartOnBoot,
-                            testTag = "toggle_start_on_boot"
+                            description = "Automatically restores the local VPN firewall when Android finishes booting.",
+                            technicalNote = "ACTION_BOOT_COMPLETED -> Start foreground LocalFirewallVpnService"
                         )
-                    }
-                }
+                    },
+                    testTag = "toggle_start_on_boot"
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
 
+        // Wire Probe (compact log bar; tap verdict line for full attribution dialog)
         item {
             Column(
                 modifier = Modifier
@@ -310,272 +404,336 @@ fun CordonDashboardScreen(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SectionLabel(text = "Wire Probe")
+                SectionMiniHeader(
+                    left = "WIRE PROBE",
+                    right = "OFFLINE ENGINE CHECK"
+                )
 
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    OutlinedTextField(
+                        value = probeText,
+                        onValueChange = { probeText = it },
+                        singleLine = true,
+                        placeholder = { Text("Domain or IPv4") },
+                        shape = MaterialTheme.shapes.small,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dns_probe_input")
+                    )
+                    Button(
+                        onClick = { onProbeDomain(probeText) },
+                        shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("dns_probe_button")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Radar,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = "Test any domain or IPv4 locally",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Verify exact match, regex, OEM telemetry, or DoH rules offline",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        Text("Probe", maxLines = 1, softWrap = false)
+                    }
+                }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "googleads.g.doubleclick.net",
+                        "tracking.miui.com",
+                        "adserver-99.example.org",
+                        "dns.google",
+                        "mtalk.google.com"
+                    ).forEach { sample ->
+                        Surface(
+                            onClick = {
+                                probeText = sample
+                                onProbeDomain(sample)
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.testTag("probe_sample_${sample.replace('.', '_')}")
                         ) {
-                            OutlinedTextField(
-                                value = probeText,
-                                onValueChange = { probeText = it },
-                                singleLine = true,
-                                placeholder = { Text("Domain or IPv4") },
-                                shape = MaterialTheme.shapes.small,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("dns_probe_input")
+                            Text(
+                                text = sample,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
-                            Button(
-                                onClick = { onProbeDomain(probeText) },
-                                shape = MaterialTheme.shapes.small,
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 52.dp)
-                                    .testTag("dns_probe_button")
-                            ) {
-                                Text(
-                                    text = "Probe",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
+                    }
+                }
 
+                AnimatedVisibility(
+                    visible = state.lastProbeVerdict != null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(140))
+                ) {
+                    state.lastProbeVerdict?.let { verdict ->
+                        val vColor = if (verdict.blocked) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(vColor.copy(alpha = 0.11f))
+                                .clickable { showProbeDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("probe_verdict_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            listOf(
-                                "googleads.g.doubleclick.net",
-                                "tracking.miui.com",
-                                "adserver-99.example.org",
-                                "dns.google",
-                                "mtalk.google.com"
-                            ).forEach { sample ->
-                                Surface(
-                                    onClick = {
-                                        probeText = sample
-                                        onProbeDomain(sample)
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.testTag("probe_sample_${sample.replace('.', '_')}")
-                                ) {
-                                    Text(
-                                        text = sample,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
-                                }
+                            Surface(
+                                color = vColor.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = if (verdict.blocked) "BLOCK" else "ALLOW",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vColor,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                             }
-                        }
-
-                        AnimatedVisibility(
-                            visible = state.lastProbeVerdict != null,
-                            enter = fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                                expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
-                            exit = fadeOut(tween(160)) + shrinkVertically()
-                        ) {
-                            state.lastProbeVerdict?.let { verdict ->
-                                val vColor = if (verdict.blocked) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                }
-                                Surface(
-                                    color = vColor.copy(alpha = 0.12f),
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "${if (verdict.blocked) "Blocked" else "Allowed"} · ${verdict.blockReason.name}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = vColor,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = verdict.domain,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        val probeAttr = listOfNotNull(
-                                            verdict.companyName?.takeIf { it.isNotBlank() },
-                                            verdict.trackerCategory?.takeIf { it.isNotBlank() }
-                                        ).joinToString(" · ")
-                                        if (probeAttr.isNotEmpty()) {
-                                            Text(
-                                                text = probeAttr,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.tertiary
-                                            )
-                                        }
-                                        verdict.matchedRule?.let { rule ->
-                                            Text(
-                                                text = "Rule: $rule",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = verdict.domain,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val attr = verdict.companyName?.takeIf { it.isNotBlank() }
+                                val sub = listOfNotNull(verdict.blockReason.name, attr).joinToString(" · ")
+                                Text(
+                                    text = sub,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open probe details",
+                                tint = vColor,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
             }
         }
 
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-        }
+        item { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    )
+internal fun SectionMiniHeader(
+    left: String,
+    right: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = left,
+            fontFamily = JetBrainsMonoFamily,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = right,
+            fontFamily = JetBrainsMonoFamily,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+        )
+    }
 }
 
 @Composable
-private fun ControlDivider() {
+private fun PolicyHairlineDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 18.dp),
         thickness = 0.5.dp,
         color = MaterialTheme.colorScheme.outlineVariant
     )
 }
 
 @Composable
-private fun QuarantinedAppsAlertBanner(
+private fun CompactTelemetryCell(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+            Text(
+                text = label,
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.headlineMedium,
+            fontFamily = JetBrainsMonoFamily,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun PolicyLogToggleRow(
+    title: String,
+    tag: String,
+    icon: ImageVector,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onOpenInfo: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onOpenInfo)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = tag,
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                uncheckedBorderColor = Color.Transparent
+            ),
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
+@Composable
+private fun QuarantinedAppsAlertStrip(
     quarantinedCount: Int,
     onReviewClick: () -> Unit
 ) {
     val amber = MaterialTheme.colorScheme.tertiary
-    Surface(
-        onClick = onReviewClick,
+    Row(
         modifier = Modifier
             .widthIn(max = 840.dp)
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .background(amber.copy(alpha = 0.12f))
+            .clickable(onClick = onReviewClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("dashboard_quarantine_banner"),
-        shape = MaterialTheme.shapes.medium,
-        color = amber.copy(alpha = 0.12f)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Icon(
+            imageVector = Icons.Rounded.NewReleases,
+            contentDescription = "Quarantined Apps Waiting",
+            tint = amber,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = "$quarantinedCount app${if (quarantinedCount == 1) "" else "s"} held in quarantine",
+            style = MaterialTheme.typography.titleSmall,
+            color = amber,
+            modifier = Modifier.weight(1f)
+        )
+        FilledTonalButton(
+            onClick = onReviewClick,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = amber,
+                contentColor = MaterialTheme.colorScheme.onTertiary
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+                .defaultMinSize(minHeight = 40.dp)
+                .testTag("dashboard_quarantine_review_button")
         ) {
-            Icon(
-                imageVector = Icons.Rounded.NewReleases,
-                contentDescription = "Quarantined Apps Waiting",
-                tint = amber
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "$quarantinedCount app${if (quarantinedCount == 1) "" else "s"} in quarantine",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = amber
-                )
-                Text(
-                    text = "Held offline until you grant network access.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            FilledTonalButton(
-                onClick = onReviewClick,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = amber,
-                    contentColor = MaterialTheme.colorScheme.onTertiary
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("dashboard_quarantine_review_button")
-            ) {
-                Text("Review", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+            Text("Review", maxLines = 1, softWrap = false)
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ProtectionModeSelectorCard(
+private fun ProtectionModeStrip(
     selectedMode: ProtectionMode,
     currentNetworkTransport: String,
-    onSelectMode: (ProtectionMode) -> Unit
+    onSelectMode: (ProtectionMode) -> Unit,
+    onInspectMode: () -> Unit
 ) {
-    val modeDescription = when (selectedMode) {
-        ProtectionMode.BALANCED ->
-            "Balanced 4-layer DNS blocking with per-app Wi-Fi/Mobile rules and UPI auto-bypass."
-        ProtectionMode.STRICT_LOCKDOWN ->
-            "Enforces OEM telemetry blocking and locks non-banking background traffic."
-        ProtectionMode.PUBLIC_WIFI_GUARD ->
-            "Blocks plaintext HTTP (port 80) on Wi-Fi while filtering active DNS queries."
-    }
-
     val modeAccent = when (selectedMode) {
         ProtectionMode.BALANCED -> MaterialTheme.colorScheme.primary
         ProtectionMode.STRICT_LOCKDOWN -> MaterialTheme.colorScheme.error
@@ -586,26 +744,42 @@ private fun ProtectionModeSelectorCard(
         modifier = Modifier
             .widthIn(max = 840.dp)
             .fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Protection Mode",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "PROTECTION PROFILE",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                IconButton(
+                    onClick = onInspectMode,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Mode info",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(999.dp)
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(6.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -625,53 +799,32 @@ private fun ProtectionModeSelectorCard(
             }
         }
 
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier.fillMaxWidth()
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            ProtectionMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = selectedMode == mode,
+                    onClick = { onSelectMode(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = ProtectionMode.entries.size),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = modeAccent.copy(alpha = 0.16f),
+                        activeContentColor = modeAccent,
+                        activeBorderColor = modeAccent.copy(alpha = 0.45f),
+                        inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("mode_segment_${mode.name.lowercase()}")
                 ) {
-                    ProtectionMode.entries.forEachIndexed { index, mode ->
-                        SegmentedButton(
-                            selected = selectedMode == mode,
-                            onClick = { onSelectMode(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = ProtectionMode.entries.size
-                            ),
-                            colors = SegmentedButtonDefaults.colors(
-                                activeContainerColor = modeAccent.copy(alpha = 0.16f),
-                                activeContentColor = modeAccent,
-                                activeBorderColor = modeAccent.copy(alpha = 0.45f),
-                                inactiveContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                inactiveContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("mode_segment_${mode.name.lowercase()}")
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-
-                Text(
-                    text = modeDescription,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
@@ -719,7 +872,7 @@ private fun ShieldHeroSection(
         modifier = Modifier
             .widthIn(max = 840.dp)
             .fillMaxWidth(),
-        shape = MaterialTheme.shapes.extraLarge,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Box(
@@ -728,22 +881,22 @@ private fun ShieldHeroSection(
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            accentColor.copy(alpha = if (isActive) 0.14f else 0.04f),
+                            accentColor.copy(alpha = if (isActive) 0.13f else 0.04f),
                             Color.Transparent
                         ),
-                        radius = 680f
+                        radius = 600f
                     )
                 )
-                .padding(horizontal = 24.dp, vertical = 26.dp)
+                .padding(horizontal = 20.dp, vertical = 20.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(128.dp)
+                        .size(104.dp)
                         .clip(CircleShape)
                         .clickable { onToggleVpn(!isActive) }
                         .testTag("vpn_shield_orb_button"),
@@ -755,7 +908,7 @@ private fun ShieldHeroSection(
                             if (isActive) breathScale else 1f
 
                         drawCircle(
-                            color = accentColor.copy(alpha = if (isActive) 0.18f else 0.10f),
+                            color = accentColor.copy(alpha = if (isActive) 0.2f else 0.1f),
                             radius = maxRadius,
                             center = center,
                             style = Stroke(width = 1.5.dp.toPx())
@@ -774,7 +927,7 @@ private fun ShieldHeroSection(
 
                     Box(
                         modifier = Modifier
-                            .size(80.dp)
+                            .size(68.dp)
                             .clip(CircleShape)
                             .background(accentColor.copy(alpha = if (isActive) 0.16f else 0.08f)),
                         contentAlignment = Alignment.Center
@@ -783,22 +936,22 @@ private fun ShieldHeroSection(
                             imageVector = if (isActive) Icons.Rounded.GppGood else Icons.Rounded.PowerSettingsNew,
                             contentDescription = if (isActive) "Pause Leak Cordon" else "Activate Leak Cordon",
                             tint = accentColor,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = when {
                             isActive && paymentSafeMode -> "Payment Safe Mode"
-                            isActive -> "Shield is Active"
-                            else -> "Shield is Paused"
+                            isActive -> "Shield Active"
+                            else -> "Shield Paused"
                         },
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
                     Row(
@@ -809,16 +962,17 @@ private fun ShieldHeroSection(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = "Zero-cloud · $totalRulesCount rules · $whitelistCount safelisted",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "local-only · $totalRulesCount rules · $whitelistCount safelisted",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.testTag("engine_mode_badge")
                     ) {
@@ -827,14 +981,14 @@ private fun ShieldHeroSection(
                             fontFamily = JetBrainsMonoFamily,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
 
-                Column(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = { onToggleVpn(!isActive) },
@@ -852,22 +1006,21 @@ private fun ShieldHeroSection(
                         ),
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 50.dp)
+                            .weight(1.25f)
+                            .defaultMinSize(minHeight = 48.dp)
                             .testTag("vpn_primary_toggle_button")
                     ) {
                         Icon(
                             imageVector = if (isActive) Icons.Rounded.PowerSettingsNew else Icons.Rounded.VerifiedUser,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isActive) "Pause Shield" else "Activate Shield",
+                            text = if (isActive) "Pause" else "Activate",
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
 
@@ -883,129 +1036,25 @@ private fun ShieldHeroSection(
                             contentColor = MaterialTheme.colorScheme.tertiary
                         ),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("payment_safe_mode_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Payments,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (paymentSafeMode) "End 3-Min Payment Safe Mode" else "3-Min Payment Safe Mode",
+                            text = if (paymentSafeMode) "End Safe" else "3m Pay",
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+                            softWrap = false
                         )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun MetricTile(
-    title: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                )
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium,
-                fontFamily = JetBrainsMonoFamily,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
-private fun CordonToggleRow(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (checked) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.size(22.dp)
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                uncheckedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier.testTag(testTag)
-        )
     }
 }

@@ -367,3 +367,185 @@
 0.0.0.0 ad-redirector-pop.com
 0.0.0.0 click-track-offer.com
 0.0.0.0 mobile-apk-mirror-dl.com
+
+# === 4. EXTENDED AD TECH, CONSENT, ANALYTICS, TELEMETRY & MALVERTISING ===
+# Amazon Ads & Telemetry
+0.0.0.0 advertising-api-eu.amazon.com
+0.0.0.0 aan.amazon.com
+0.0.0.0 fls-na.amazon.com
+0.0.0.0 device-metrics-us.amazon.com
+0.0.0.0 device-metrics-us-2.amazon.com
+0.0.0.0 mads-eu.amazon.com
+
+# Google Ads & YouTube
+0.0.0.0 googleadservices.com
+0.0.0.0 s.youtube.com
+
+# Ad Exchanges, SSPs & Programmatic
+0.0.0.0 mgid.com
+0.0.0.0 cdn.mgid.com
+0.0.0.0 propellerads.com
+0.0.0.0 onclickads.net
+0.0.0.0 liftoff.io
+0.0.0.0 indexexchange.com
+0.0.0.0 cdn.indexexchange.com
+0.0.0.0 htlbid.com
+0.0.0.0 adsrvr.org
+0.0.0.0 match.adsrvr.org
+0.0.0.0 smartyads.com
+0.0.0.0 ad.gt
+0.0.0.0 contextweb.com
+0.0.0.0 sharethrough.com
+0.0.0.0 stackadapt.com
+0.0.0.0 eb2.3lift.com
+0.0.0.0 tlx.3lift.com
+0.0.0.0 apex.go.sonobi.com
+0.0.0.0 c.gumgum.com
+0.0.0.0 cdn.teads.tv
+0.0.0.0 cdn.kargo.com
+0.0.0.0 sync.kargo.com
+0.0.0.0 d.adroll.com
+0.0.0.0 s.adroll.com
+0.0.0.0 adroll.com
+0.0.0.0 pangleglobal.com
+0.0.0.0 smartclip.net
+0.0.0.0 smartclip.com
+
+# Mobile Ad Networks & Attribution
+0.0.0.0 api.fyber.com
+0.0.0.0 inmobi.com
+0.0.0.0 ironsource.mobi
+0.0.0.0 kochava.com
+0.0.0.0 control.kochava.com
+0.0.0.0 sdk-api-v1.singular.net
+0.0.0.0 wzrkt.com
+
+# Ad Verification & Video Ad Tech
+0.0.0.0 doubleverify.com
+0.0.0.0 cdn.doubleverify.com
+0.0.0.0 tps.doubleverify.com
+0.0.0.0 static.adsafeprotected.com
+0.0.0.0 fw.adsafeprotected.com
+0.0.0.0 insightexpressai.com
+0.0.0.0 g.jwpsrv.com
+0.0.0.0 ssl.p.jwpcdn.com
+0.0.0.0 prd.jwpltx.com
+0.0.0.0 mssl.fwmrm.net
+0.0.0.0 bea4.v.fwmrm.net
+0.0.0.0 2975c.v.fwmrm.net
+0.0.0.0 cd.connatix.com
+0.0.0.0 capi.connatix.com
+0.0.0.0 vid.connatix.com
+0.0.0.0 metrics.brightcove.com
+
+# Analytics, Fingerprinting & Identity
+0.0.0.0 upload.luckyorange.com
+0.0.0.0 cs.luckyorange.net
+0.0.0.0 cdn.heapanalytics.com
+0.0.0.0 cloudflareinsights.com
+0.0.0.0 app.posthog.com
+0.0.0.0 eu.posthog.com
+0.0.0.0 us.i.posthog.com
+0.0.0.0 rudderstack.com
+0.0.0.0 cdn.rudderlabs.com
+0.0.0.0 snowplowanalytics.com
+0.0.0.0 fingerprintjs.com
+0.0.0.0 siftscience.com
+0.0.0.0 cdn.siftscience.com
+0.0.0.0 cdn.permutive.com
+0.0.0.0 onetag-sys.com
+0.0.0.0 pippio.com
+0.0.0.0 id5-sync.com
+0.0.0.0 sync.mathtag.com
+0.0.0.0 bcp.crwdcntrl.net
+0.0.0.0 tags.crwdcntrl.net
+0.0.0.0 ad.crwdcntrl.net
+0.0.0.0 sync.crwdcntrl.net
+0.0.0.0 sync-tm.everesttech.net
+0.0.0.0 prod.uidapi.com
+0.0.0.0 idsync.rlcdn.com
+0.0.0.0 api.rlcdn.com
+
+# Error Trackers & Microsoft Telemetry
+0.0.0.0 bam.nr-data.net
+0.0.0.0 bam-cell.nr-data.net
+0.0.0.0 js-agent.newrelic.com
+0.0.0.0 browser-intake-datadoghq.com
+0.0.0.0 rum.browser-intake-datadoghq.com
+0.0.0.0 cdn.lr-ingest.com
+0.0.0.0 r.lr-ingest.com
+0.0.0.0 browser.events.data.microsoft.com
+
+# Social Tracking Pixels
+0.0.0.0 tr.facebook.com
+0.0.0.0 sc-static.net
+0.0.0.0 tr.snapchat.com
+0.0.0.0 snap.licdn.com
+0.0.0.0 ct.pinterest.com
+0.0.0.0 analytics.pinterest.com
+0.0.0.0 widgets.pinterest.com
+0.0.0.0 pixel.quora.com
+0.0.0.0 qevents.quora.com
+0.0.0.0 px.srvcs.tumblr.com
+0.0.0.0 mcs-va.tiktokv.com
+0.0.0.0 mon.tiktokv.com
+0.0.0.0 ad.mail.ru
+0.0.0.0 top-fwz1.mail.ru
+
+# CMP Vendors (Cookie Consent Popups)
+0.0.0.0 cdn.cookielaw.org
+0.0.0.0 geolocation.onetrust.com
+0.0.0.0 privacyportal.onetrust.com
+0.0.0.0 consent.cookiebot.com
+0.0.0.0 consentcdn.cookiebot.com
+0.0.0.0 cookiebot.com
+0.0.0.0 consent.trustarc.com
+0.0.0.0 sdk.privacy-center.org
+0.0.0.0 cdn.privacy-mgmt.com
+0.0.0.0 app.usercentrics.eu
+0.0.0.0 cmp.inmobi.com
+
+# Affiliate, A/B Testing, Email & Chat Trackers
+0.0.0.0 d.impactradius-event.com
+0.0.0.0 www.awin1.com
+0.0.0.0 zenaps.com
+0.0.0.0 prf.hn
+0.0.0.0 partnerstack.com
+0.0.0.0 api.partnerstack.com
+0.0.0.0 refersion.com
+0.0.0.0 t.pepperjamnetwork.com
+0.0.0.0 s.skimresources.com
+0.0.0.0 t.skimresources.com
+0.0.0.0 go.skimresources.com
+0.0.0.0 redirector.skimresources.com
+0.0.0.0 go.redirectingat.com
+0.0.0.0 redirect.viglink.com
+0.0.0.0 cdn.viglink.com
+0.0.0.0 api.viglink.com
+0.0.0.0 cdn.optimizely.com
+0.0.0.0 logx.optimizely.com
+0.0.0.0 api.optimizely.com
+0.0.0.0 cdn.dynamicyield.com
+0.0.0.0 st.dynamicyield.com
+0.0.0.0 events.launchdarkly.com
+0.0.0.0 clientstream.launchdarkly.com
+0.0.0.0 munchkin.marketo.net
+0.0.0.0 click.mailchimp.com
+0.0.0.0 widget.intercom.io
+0.0.0.0 js.driftt.com
+0.0.0.0 cdn.onesignal.com
+0.0.0.0 static.klaviyo.com
+0.0.0.0 a.klaviyo.com
+0.0.0.0 customer.io
+
+# Crypto Miners & Malvertising
+0.0.0.0 coinimp.com
+0.0.0.0 www.coinimp.com
+0.0.0.0 monerominer.rocks
+0.0.0.0 popads.net
+0.0.0.0 popcash.net
+0.0.0.0 clickadu.com
+0.0.0.0 trafficjunky.net
+0.0.0.0 exoclick.com
+0.0.0.0 juicyads.com
+0.0.0.0 statdynamic.com

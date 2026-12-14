@@ -5,20 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,28 +20,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.LinkOff
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,15 +51,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,7 +69,6 @@ import com.example.data.SanitizedLinkEntity
 import com.example.ui.MainUiState
 import com.example.ui.theme.JetBrainsMonoFamily
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ToolsScreen(
     state: MainUiState,
@@ -99,344 +86,457 @@ fun ToolsScreen(
     var urlInput by remember { mutableStateOf("") }
     var copiedBanner by remember { mutableStateOf(false) }
 
-    var socksHostInput by remember { mutableStateOf(state.settings.socks5Host) }
-    var socksPortInput by remember { mutableStateOf(state.settings.socks5Port.toString()) }
-    var socksSavedBanner by remember { mutableStateOf(false) }
-    var guideExpanded by remember { mutableStateOf(false) }
+    var showLatestSanitizeDialog by remember { mutableStateOf(false) }
+    var selectedHistoryItem by remember { mutableStateOf<SanitizedLinkEntity?>(null) }
+    var selectedCustomRule by remember { mutableStateOf<CustomDomainRuleEntity?>(null) }
+    var showSocksDialog by remember { mutableStateOf(false) }
+    var showPrivacyGuideDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.settings.socks5Host, state.settings.socks5Port) {
-        socksHostInput = state.settings.socks5Host
-        socksPortInput = state.settings.socks5Port.toString()
+    if (showLatestSanitizeDialog) {
+        state.lastSanitizeResult?.let { result ->
+            SanitizerResultDialog(
+                cleanUrl = result.cleanUrl,
+                strippedParams = result.strippedParams,
+                copied = copiedBanner,
+                onCopy = {
+                    copyToClipboard(context, result.cleanUrl)
+                    copiedBanner = true
+                },
+                onShare = { sharePlainText(context, result.cleanUrl) },
+                onDismiss = { showLatestSanitizeDialog = false }
+            )
+        }
+    }
+
+    selectedHistoryItem?.let { item ->
+        val paramsList = remember(item.strippedParams) {
+            item.strippedParams.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        SanitizerResultDialog(
+            cleanUrl = item.cleanUrl,
+            strippedParams = paramsList,
+            originalUrl = item.originalUrl,
+            copied = copiedBanner,
+            onCopy = {
+                copyToClipboard(context, item.cleanUrl)
+                copiedBanner = true
+            },
+            onShare = { sharePlainText(context, item.cleanUrl) },
+            onDismiss = { selectedHistoryItem = null }
+        )
+    }
+
+    selectedCustomRule?.let { rule ->
+        val scopeNote = when {
+            rule.domain.startsWith("regex:", ignoreCase = true) ->
+                "PATTERN=${rule.domain} | Matches regex against DNS queries & TLS SNI"
+            rule.domain.startsWith("*.") ->
+                "WILDCARD=${rule.domain} | Matches apex ${rule.domain.removePrefix("*.")} + all subdomains"
+            else ->
+                "HOST=${rule.domain} | Matches exact host + subdomains"
+        }
+        PolicyDetailDialog(
+            title = "Custom ${rule.ruleType} Rule",
+            description = "Active user rule takes priority over built-in hostlists.",
+            technicalNote = scopeNote,
+            onDismiss = { selectedCustomRule = null }
+        )
+    }
+
+    if (showSocksDialog) {
+        Socks5ProxyDialog(
+            enabled = state.settings.socks5ProxyEnabled,
+            initialHost = state.settings.socks5Host,
+            initialPort = state.settings.socks5Port,
+            onSave = onUpdateSocks5Config,
+            onDismiss = { showSocksDialog = false }
+        )
+    }
+
+    if (showPrivacyGuideDialog) {
+        PrivacyScopeDialog(onDismiss = { showPrivacyGuideDialog = false })
     }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = modifier
+            .widthIn(max = 840.dp)
+            .fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. URL Sanitizer
+        // 1. Compact URL Sanitizer bar
         item {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "URL Sanitizer",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionMiniHeader(
+                    left = "URL SANITIZER",
+                    right = "STRIP TRACKERS & REDIRECTS"
                 )
 
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = {
+                            urlInput = it
+                            copiedBanner = false
+                        },
+                        singleLine = true,
+                        placeholder = { Text("Paste dirty link or text") },
+                        shape = MaterialTheme.shapes.small,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sanitizer_url_input")
+                    )
+                    Button(
+                        onClick = {
+                            copiedBanner = false
+                            onSanitizeLink(urlInput)
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("sanitizer_strip_button")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LinkOff,
-                                    contentDescription = "URL Sanitizer",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = "Strip tracking tags locally",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Removes utm_*, fbclid, gclid, igshid, si & unwraps redirects",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Clean", maxLines = 1, softWrap = false)
+                    }
+                }
 
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = {
-                                urlInput = it
-                                copiedBanner = false
-                            },
-                            minLines = 2,
-                            maxLines = 4,
-                            placeholder = { Text("Paste a link or shared text") },
-                            shape = MaterialTheme.shapes.small,
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                            ),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            val sample = "https://example.com/news?id=42&utm_source=social&fbclid=IwAR3xYz9&igshid=ab12&mc_eid=ff01"
+                            urlInput = sample
+                            copiedBanner = false
+                            onSanitizeLink(sample)
+                        },
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.testTag("sanitizer_sample_chip")
+                    ) {
+                        Text(
+                            text = "Try sample URL",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = state.lastSanitizeResult != null,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    state.lastSanitizeResult?.let { result ->
+                        val accent = if (result.strippedParams.isNotEmpty()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        }
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("sanitizer_url_input")
-                        )
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .background(accent.copy(alpha = 0.11f))
+                                .clickable { showLatestSanitizeDialog = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Surface(
-                                onClick = {
-                                    val sample = "https://example.com/news?id=42&utm_source=social&fbclid=IwAR3xYz9&igshid=ab12&mc_eid=ff01"
-                                    urlInput = sample
-                                    copiedBanner = false
-                                    onSanitizeLink(sample)
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.testTag("sanitizer_sample_chip")
+                                color = accent.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(4.dp)
                             ) {
                                 Text(
-                                    text = "Try sample link",
+                                    text = if (result.strippedParams.isNotEmpty()) "-${result.strippedParams.size}" else "OK",
+                                    fontFamily = JetBrainsMonoFamily,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
-                        }
-
-                        Button(
-                            onClick = {
-                                copiedBanner = false
-                                onSanitizeLink(urlInput)
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("sanitizer_strip_button")
-                        ) {
-                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.size(8.dp))
                             Text(
-                                text = "Clean Link",
+                                text = result.cleanUrl,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                        }
-
-                        AnimatedVisibility(
-                            visible = state.lastSanitizeResult != null,
-                            enter = fadeIn(tween(220)) +
-                                expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
-                            exit = fadeOut(tween(160)) + shrinkVertically()
-                        ) {
-                            state.lastSanitizeResult?.let { result ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text(
-                                            text = if (result.strippedParams.isNotEmpty()) {
-                                                "Removed ${result.strippedParams.size} tag(s): ${result.strippedParams.joinToString(", ")}"
-                                            } else {
-                                                "No tracking tags detected"
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (result.strippedParams.isNotEmpty()) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.tertiary
-                                            }
-                                        )
-                                        Text(
-                                            text = result.cleanUrl,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    copyToClipboard(context, result.cleanUrl)
-                                                    copiedBanner = true
-                                                },
-                                                shape = MaterialTheme.shapes.small,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                                colors = ButtonDefaults.filledTonalButtonColors(
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("sanitizer_copy_result_button")
-                                            ) {
-                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.size(6.dp))
-                                                Text(
-                                                    text = if (copiedBanner) "Copied" else "Copy",
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            FilledTonalButton(
-                                                onClick = { sharePlainText(context, result.cleanUrl) },
-                                                shape = MaterialTheme.shapes.small,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                                colors = ButtonDefaults.filledTonalButtonColors(
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("sanitizer_share_result_button")
-                                            ) {
-                                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.size(6.dp))
-                                                Text(
-                                                    text = "Share",
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                            IconButton(
+                                onClick = {
+                                    copyToClipboard(context, result.cleanUrl)
+                                    copiedBanner = true
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy clean URL",
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open details",
+                                tint = accent,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 2. Custom Domain & Regex Rules
+        // 2. Utility Console Rows (SOCKS5 Proxy + Exports + Leak Guide)
         item {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Custom Domain Rules",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SectionMiniHeader(
+                    left = "NETWORK & SYSTEM",
+                    right = "TAP ROW TO CONFIGURE"
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                // SOCKS5 / Orbot compact row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { showSocksDialog = true }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VpnKey,
+                        contentDescription = null,
+                        tint = if (state.settings.socks5ProxyEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.secondary
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Add exact domains, wildcards (*.ads.com), or regex:pattern",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Local Exit Proxy (SOCKS5)",
+                            style = MaterialTheme.typography.titleSmall
                         )
-                        OutlinedTextField(
-                            value = ruleInput,
-                            onValueChange = { ruleInput = it },
-                            singleLine = true,
-                            placeholder = { Text("example.com or *.tracker.net") },
-                            shape = MaterialTheme.shapes.small,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("custom_rule_domain_input")
+                        Text(
+                            text = "${state.settings.socks5Host}:${state.settings.socks5Port} · ${if (state.settings.socks5ProxyEnabled) "Chained via Orbot" else "Tap to configure"}",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    if (ruleInput.isNotBlank()) {
-                                        onAddCustomRule(ruleInput, "BLOCK")
-                                        ruleInput = ""
-                                    }
-                                },
-                                shape = MaterialTheme.shapes.small,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("custom_rule_block_button")
-                            ) {
-                                Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "Block Rule",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                    }
+                    Switch(
+                        checked = state.settings.socks5ProxyEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateSocks5Config(enabled, state.settings.socks5Host, state.settings.socks5Port)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            uncheckedBorderColor = Color.Transparent
+                        ),
+                        modifier = Modifier.testTag("toggle_socks5_proxy")
+                    )
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Audit Exports compact row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Audit Log Exports",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Downloads/LeakCordon (up to 2,500 records)",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onExportCsv,
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("export_csv_button")
+                    ) {
+                        Text(".CSV", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    }
+                    FilledTonalButton(
+                        onClick = onExportPcap,
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("export_pcap_button")
+                    ) {
+                        Text(".PCAP", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Privacy Scope & Leak Guide row -> opens dialog
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { showPrivacyGuideDialog = true }
+                        .padding(vertical = 10.dp)
+                        .testTag("privacy_scope_guide_card"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Leak Guide",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Local Firewall Scope & Leak Guide",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "IP/GeoIP, WebRTC TUN randomization & TLS notes",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open guide",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
+        // 3. Custom Domain & Regex Rules
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionMiniHeader(
+                    left = "CUSTOM RULES (${state.customDomainRules.size})",
+                    right = "*.WILD OR REGEX:"
+                )
+                OutlinedTextField(
+                    value = ruleInput,
+                    onValueChange = { ruleInput = it },
+                    singleLine = true,
+                    placeholder = { Text("example.com, *.ads.net, or regex:pattern") },
+                    shape = MaterialTheme.shapes.small,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_rule_domain_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (ruleInput.isNotBlank()) {
+                                onAddCustomRule(ruleInput, "BLOCK")
+                                ruleInput = ""
                             }
-                            FilledTonalButton(
-                                onClick = {
-                                    if (ruleInput.isNotBlank()) {
-                                        onAddCustomRule(ruleInput, "ALLOW")
-                                        ruleInput = ""
-                                    }
-                                },
-                                shape = MaterialTheme.shapes.small,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                    contentColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("custom_rule_allow_button")
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "Whitelist",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                            .testTag("custom_rule_block_button")
+                    ) {
+                        Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Block Rule", maxLines = 1, softWrap = false)
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            if (ruleInput.isNotBlank()) {
+                                onAddCustomRule(ruleInput, "ALLOW")
+                                ruleInput = ""
                             }
-                        }
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 46.dp)
+                            .testTag("custom_rule_allow_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Whitelist", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -444,348 +544,27 @@ fun ToolsScreen(
 
         if (state.customDomainRules.isNotEmpty()) {
             items(state.customDomainRules, key = { "rule_${it.domain}" }) { rule ->
-                CustomRuleCard(
+                CustomRuleLogRow(
                     rule = rule,
+                    onClick = { selectedCustomRule = rule },
                     onDelete = { onRemoveCustomRule(rule.domain) }
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
 
-        // 3. Export Local Audit Logs (.CSV / .PCAP)
-        item {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Audit Exports",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Text(
-                            text = "Save up to 2,500 local traffic records to Downloads/LeakCordon.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = onExportCsv,
-                                shape = MaterialTheme.shapes.small,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("export_csv_button")
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "Export .CSV",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = onExportPcap,
-                                shape = MaterialTheme.shapes.small,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("export_pcap_button")
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text(
-                                    text = "Export .PCAP",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Local Exit Proxy (SOCKS5 / Orbot)
-        item {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Local Exit Proxy (SOCKS5 / Orbot)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.VpnKey,
-                                    contentDescription = "Local SOCKS5 Proxy",
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Chain TCP & DNS through Orbot",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Masks carrier public IP when Orbot is running; blocks QUIC/non-DNS UDP to prevent IP leaks.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = state.settings.socks5ProxyEnabled,
-                                onCheckedChange = { enabled ->
-                                    val port = socksPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9050
-                                    socksSavedBanner = false
-                                    onUpdateSocks5Config(enabled, socksHostInput, port)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primary
-                                ),
-                                modifier = Modifier.testTag("toggle_socks5_proxy")
-                            )
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                onClick = {
-                                    socksHostInput = "127.0.0.1"
-                                    socksPortInput = "9050"
-                                    socksSavedBanner = false
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.testTag("socks5_orbot_preset_chip")
-                            ) {
-                                Text(
-                                    text = "Orbot Preset (127.0.0.1:9050)",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = socksHostInput,
-                                onValueChange = {
-                                    socksHostInput = it
-                                    socksSavedBanner = false
-                                },
-                                singleLine = true,
-                                label = { Text("Host") },
-                                shape = MaterialTheme.shapes.small,
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .weight(1.7f)
-                                    .testTag("socks5_host_input")
-                            )
-                            OutlinedTextField(
-                                value = socksPortInput,
-                                onValueChange = { raw ->
-                                    socksPortInput = raw.filter { it.isDigit() }.take(5)
-                                    socksSavedBanner = false
-                                },
-                                singleLine = true,
-                                label = { Text("Port") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                shape = MaterialTheme.shapes.small,
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("socks5_port_input")
-                            )
-                        }
-
-                        Button(
-                            onClick = {
-                                val parsedPort = socksPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9050
-                                socksPortInput = parsedPort.toString()
-                                onUpdateSocks5Config(state.settings.socks5ProxyEnabled, socksHostInput, parsedPort)
-                                socksSavedBanner = true
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("socks5_save_button")
-                        ) {
-                            Text(
-                                text = if (socksSavedBanner) "Proxy Endpoint Saved" else "Save Proxy Endpoint",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 5. Local Privacy Scope & Leak Guide
-        item {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 840.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Local Privacy Scope & Leak Guide",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
-
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-                        .testTag("privacy_scope_guide_card")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { guideExpanded = !guideExpanded }
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Info,
-                                contentDescription = "Leak Guide",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "What a local VPN firewall hides vs. browser limits",
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = if (guideExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = if (guideExpanded) "Collapse guide" else "Expand guide",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        AnimatedVisibility(visible = guideExpanded) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "1. Public IP & GeoIP: Local VpnService filters packets on-device without a remote server, so sites see your ISP/carrier IP unless you enable SOCKS5 Proxy chaining above with Orbot.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "2. WebRTC & Virtual TUN IPs: Leak Cordon generates fresh randomized RFC 1918 /30 IPv4 and ULA /126 IPv6 TUN addresses on every start and drops STUN probes (UDP 3478/5349/19302 & 0x2112A442).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "3. Browser & TLS JA3 Fingerprints: No local Android firewall can rewrite Chrome Canvas/WebGL JS or TLS ClientHello ciphers. For browser fingerprint protection, use Tor Browser, Mull, or Brave alongside Leak Cordon.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        // 4. Recent Clean Links log list
         if (state.sanitizedLinks.isNotEmpty()) {
             item {
                 Row(
-                    modifier = Modifier
-                        .widthIn(max = 840.dp)
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Recent Clean Links (${state.sanitizedLinks.size})",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "CLEANED LINKS LOG (${state.sanitizedLinks.size})",
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     TextButton(
@@ -802,123 +581,140 @@ fun ToolsScreen(
                         )
                     }
                 }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
 
             items(state.sanitizedLinks, key = { "link_${it.id}" }) { link ->
-                SanitizedHistoryRow(
+                SanitizedHistoryLogRow(
                     item = link,
+                    onClick = {
+                        copiedBanner = false
+                        selectedHistoryItem = link
+                    },
                     onCopy = { copyToClipboard(context, link.cleanUrl) }
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
 
-        item {
-            Spacer(modifier = Modifier.height(8.dp))
-        }
+        item { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }
 
 @Composable
-private fun CustomRuleCard(
+private fun CustomRuleLogRow(
     rule: CustomDomainRuleEntity,
+    onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isBlock = rule.ruleType == "BLOCK"
     val color = if (isBlock) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    Surface(
+    Row(
         modifier = Modifier
-            .widthIn(max = 840.dp)
-            .fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+            color = color.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(4.dp)
         ) {
-            Surface(
-                color = color.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(999.dp)
-            ) {
-                Text(
-                    text = if (isBlock) "Block" else "Allow",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = color,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
             Text(
-                text = rule.domain,
+                text = if (isBlock) "BLK" else "ALW",
                 fontFamily = JetBrainsMonoFamily,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.labelSmall,
+                color = color,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("delete_rule_${rule.domain}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete custom rule ${rule.domain}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        }
+        Text(
+            text = rule.domain,
+            fontFamily = JetBrainsMonoFamily,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier.testTag("delete_rule_${rule.domain}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DeleteOutline,
+                contentDescription = "Delete custom rule ${rule.domain}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun SanitizedHistoryRow(
+private fun SanitizedHistoryLogRow(
     item: SanitizedLinkEntity,
+    onClick: () -> Unit,
     onCopy: () -> Unit
 ) {
-    Surface(
+    Row(
         modifier = Modifier
-            .widthIn(max = 840.dp)
-            .fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(4.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+            Text(
+                text = if (item.strippedCount > 0) "-${item.strippedCount}" else "OK",
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = item.cleanUrl,
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.strippedCount > 0) {
                 Text(
-                    text = item.cleanUrl,
+                    text = "stripped: ${item.strippedParams}",
                     fontFamily = JetBrainsMonoFamily,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (item.strippedCount > 0) {
-                    Text(
-                        text = "Removed ${item.strippedCount}: ${item.strippedParams}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
-            IconButton(
-                onClick = onCopy,
-                modifier = Modifier.testTag("copy_sanitized_history_${item.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = "Copy sanitized URL",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        }
+        IconButton(
+            onClick = onCopy,
+            modifier = Modifier.testTag("copy_sanitized_history_${item.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = "Copy sanitized URL",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

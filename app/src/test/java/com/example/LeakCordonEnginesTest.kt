@@ -648,11 +648,28 @@ class LeakCordonEnginesTest {
         assertFalse(engine.evaluateDomain("mybucket.s3.amazonaws.com", strictMode = true).blocked)
         assertFalse(engine.evaluateDomain("api.github.com", strictMode = true).blocked)
 
-        // Check parent attribution for newly added Turtlecute domains
+        // Check parent attribution for newly added Turtlecute and extended domains
         assertEquals("Amazon S3 Ads", engine.evaluateDomain("adtago.s3.amazonaws.com").companyName)
         assertEquals("Yandex", engine.evaluateDomain("appmetrica.yandex.ru").companyName)
         assertEquals("X / Twitter", engine.evaluateDomain("static.ads-twitter.com").companyName)
         assertEquals("Apple", engine.evaluateDomain("metrics.mzstatic.com").companyName)
+
+        val extendedNewAdditions = listOf(
+            "advertising-api-eu.amazon.com" to "Amazon Ads",
+            "cloudflareinsights.com" to "Cloudflare",
+            "browser-intake-datadoghq.com" to "Datadog",
+            "cdn.cookielaw.org" to "OneTrust",
+            "coinimp.com" to "CoinIMP",
+            "match.adsrvr.org" to "The Trade Desk",
+            "cs.luckyorange.net" to "Lucky Orange",
+            "browser.events.data.microsoft.com" to "Microsoft",
+            "cdn.onesignal.com" to "OneSignal"
+        )
+        extendedNewAdditions.forEach { (host, expectedCompany) ->
+            val v = engine.evaluateDomain(host, strictMode = true)
+            assertTrue("Expected extended blocklist host $host to be blocked", v.blocked)
+            assertEquals("Expected company attribution for $host", expectedCompany, v.companyName)
+        }
     }
 
     private fun buildMinimalTlsClientHello(sniHost: String): ByteArray {
