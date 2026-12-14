@@ -3,10 +3,6 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,28 +41,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.BlockReason
 import com.example.data.TrafficLogEntity
+import com.example.ui.InspectorLogUiItem
+import com.example.ui.LogBadgeTone
 import com.example.ui.MainUiState
 import com.example.ui.TelemetryFilterTab
 import com.example.ui.theme.JetBrainsMonoFamily
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-private val AD_BLOCK_REASONS = setOf(
-    BlockReason.HOST_BLOCK.name,
-    BlockReason.REGEX_AD_PATTERN.name,
-    BlockReason.IP_AD_RANGE.name
-)
+import com.example.ui.util.rememberAppIconBitmap
 
 @Composable
 fun InspectorScreen(
@@ -78,20 +65,10 @@ fun InspectorScreen(
 ) {
     val context = LocalContext.current
     var selectedLog by remember { mutableStateOf<TrafficLogEntity?>(null) }
-
-    val filteredLogs = remember(state.trafficLogs, state.telemetryFilterTab) {
-        when (state.telemetryFilterTab) {
-            TelemetryFilterTab.ALL -> state.trafficLogs
-            TelemetryFilterTab.ADS -> state.trafficLogs.filter { it.isBlocked && it.blockReason in AD_BLOCK_REASONS }
-            TelemetryFilterTab.LEAKS -> state.trafficLogs.filter { it.isBlocked && it.blockReason !in AD_BLOCK_REASONS }
-            TelemetryFilterTab.ALLOWED -> state.trafficLogs.filter { !it.isBlocked }
-        }
-    }
+    val filteredLogs = state.filteredTrafficLogs
 
     selectedLog?.let { log ->
-        val appIcon = remember(log.packageName) {
-            resolveInspectorAppIcon(context, log.packageName)
-        }
+        val appIcon = rememberAppIconBitmap(log.packageName)
         TrafficLogDetailDialog(
             log = log,
             appIcon = appIcon,
@@ -242,10 +219,14 @@ fun InspectorScreen(
                     .fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                items(filteredLogs, key = { "log_${it.id}" }) { log ->
+                items(
+                    items = filteredLogs,
+                    key = { "log_${it.log.id}" },
+                    contentType = { "log_row" }
+                ) { item ->
                     InspectorLogStreamRow(
-                        log = log,
-                        onClick = { selectedLog = log }
+                        item = item,
+                        onClick = { selectedLog = item.log }
                     )
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -260,50 +241,16 @@ fun InspectorScreen(
 
 @Composable
 private fun InspectorLogStreamRow(
-    log: TrafficLogEntity,
+    item: InspectorLogUiItem,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val appIconBitmap = remember(log.packageName) {
-        resolveInspectorAppIcon(context, log.packageName)
-    }
+    val log = item.log
+    val appIconBitmap = rememberAppIconBitmap(log.packageName)
 
-    val isAdBlocked = log.isBlocked && log.blockReason in AD_BLOCK_REASONS
-    val statusTag: String
-    val statusColor: Color
-    when {
-        !log.isBlocked -> {
-            statusTag = "OK"
-            statusColor = MaterialTheme.colorScheme.primary
-        }
-        log.blockReason == BlockReason.PHISHING_BLOCK.name -> {
-            statusTag = "PHISH"
-            statusColor = MaterialTheme.colorScheme.error
-        }
-        log.blockReason == BlockReason.WEBRTC_STUN.name -> {
-            statusTag = "STUN"
-            statusColor = MaterialTheme.colorScheme.error
-        }
-        log.blockReason == BlockReason.OEM_TELEMETRY.name -> {
-            statusTag = "OEM"
-            statusColor = MaterialTheme.colorScheme.error
-        }
-        isAdBlocked -> {
-            statusTag = "AD"
-            statusColor = MaterialTheme.colorScheme.tertiary
-        }
-        else -> {
-            statusTag = "BLOCK"
-            statusColor = MaterialTheme.colorScheme.error
-        }
-    }
-
-    val timeText = remember(log.timestamp) {
-        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestamp))
-    }
-    val reasonTag = remember(log.blockReason, log.companyName) {
-        val attr = log.companyName?.takeIf { it.isNotBlank() }
-        if (attr != null) attr else log.blockReason
+    val statusColor: Color = when (item.badgeTone) {
+        LogBadgeTone.PRIMARY -> MaterialTheme.colorScheme.primary
+        LogBadgeTone.TERTIARY -> MaterialTheme.colorScheme.tertiary
+        LogBadgeTone.ERROR -> MaterialTheme.colorScheme.error
     }
 
     Row(
@@ -354,7 +301,7 @@ private fun InspectorLogStreamRow(
                     shape = RoundedCornerShape(4.dp)
                 ) {
                     Text(
-                        text = statusTag,
+                        text = item.statusTag,
                         fontFamily = JetBrainsMonoFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColor,
@@ -373,7 +320,7 @@ private fun InspectorLogStreamRow(
                 )
             }
             Text(
-                text = "$timeText · ${log.appName} · ${log.queryType} · $reasonTag",
+                text = "${item.timeText} · ${log.appName} · ${log.queryType} · ${item.reasonTag}",
                 fontFamily = JetBrainsMonoFamily,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -391,23 +338,3 @@ private fun InspectorLogStreamRow(
     }
 }
 
-private fun resolveInspectorAppIcon(context: Context, packageName: String): ImageBitmap? {
-    if (packageName.isBlank() || packageName == "probe.local") return null
-    return runCatching {
-        val drawable = context.packageManager.getApplicationIcon(packageName)
-        inspectorDrawableToBitmap(drawable)
-    }.getOrNull()
-}
-
-private fun inspectorDrawableToBitmap(drawable: Drawable): ImageBitmap {
-    if (drawable is BitmapDrawable && drawable.bitmap != null) {
-        return drawable.bitmap.asImageBitmap()
-    }
-    val width = drawable.intrinsicWidth.coerceAtLeast(48)
-    val height = drawable.intrinsicHeight.coerceAtLeast(48)
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    drawable.setBounds(0, 0, canvas.width, canvas.height)
-    drawable.draw(canvas)
-    return bitmap.asImageBitmap()
-}

@@ -6,11 +6,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.service.quicksettings.TileService
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -67,7 +69,9 @@ class LocalFirewallVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.leakcordon.firewall.ACTION_START"
         const val ACTION_STOP = "com.leakcordon.firewall.ACTION_STOP"
+        const val ACTION_PAUSE = "com.leakcordon.firewall.ACTION_PAUSE"
         const val ACTION_RELOAD = "com.leakcordon.firewall.ACTION_RELOAD"
+        const val ACTION_TOGGLE_PAYMENT_SAFE = "com.leakcordon.firewall.ACTION_TOGGLE_PAYMENT_SAFE"
 
         private const val CHANNEL_ID = FirewallApplication.CHANNEL_ID_VPN
         private const val NOTIFICATION_ID = 1001
@@ -341,9 +345,59 @@ class LocalFirewallVpnService : VpnService() {
                     runCatching { repository.preferences.setVpnDesiredEnabled(false) }
                     stopTunnel()
                     runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    requestTileStatesRefresh()
                     stopSelf()
                 }
                 return START_NOT_STICKY
+            }
+
+            ACTION_PAUSE -> {
+                serviceScope.launch {
+                    runCatching { repository.preferences.setVpnDesiredEnabled(false) }
+                    stopTunnel()
+                    val settings = runCatching { repository.preferences.getSnapshot() }.getOrDefault(liveSettings)
+                    liveSettings = settings
+                    runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+                    val manager = getSystemService(NotificationManager::class.java)
+                    if (manager != null) {
+                        runCatching { manager.notify(NOTIFICATION_ID, buildPausedNotification(settings)) }
+                    }
+                    requestTileStatesRefresh()
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_PAYMENT_SAFE -> {
+                val wasActive = isTunnelActive
+                if (!wasActive) {
+                    startForegroundWithType(liveSettings)
+                }
+                serviceScope.launch {
+                    val current = runCatching { repository.preferences.getSnapshot() }.getOrDefault(liveSettings)
+                    val nextSafe = !current.isPaymentSafeModeCurrentlyActive()
+                    runCatching { repository.preferences.setPaymentBypassActive(nextSafe) }
+                    val updated = runCatching { repository.preferences.getSnapshot() }.getOrDefault(
+                        current.copy(
+                            paymentBypassActive = nextSafe,
+                            paymentBypassExpiresAt = if (nextSafe) System.currentTimeMillis() + 180_000L else 0L
+                        )
+                    )
+                    liveSettings = updated
+                    if (wasActive || updated.vpnDesiredEnabled) {
+                        restartTunnel(updated)
+                        requestTileStatesRefresh()
+                    } else {
+                        runCatching { stopForeground(STOP_FOREGROUND_DETACH) }
+                        val manager = getSystemService(NotificationManager::class.java)
+                        if (manager != null) {
+                            runCatching { manager.notify(NOTIFICATION_ID, buildPausedNotification(updated)) }
+                        }
+                        requestTileStatesRefresh()
+                        stopSelf()
+                    }
+                }
+                return if (wasActive) START_STICKY else START_NOT_STICKY
             }
 
             ACTION_RELOAD -> {
@@ -354,8 +408,10 @@ class LocalFirewallVpnService : VpnService() {
                     liveSettings = settings
                     if (settings.vpnCurrentlyRunning || settings.vpnDesiredEnabled) {
                         restartTunnel(settings)
+                        requestTileStatesRefresh()
                     } else {
                         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        requestTileStatesRefresh()
                         stopSelf()
                     }
                 }
@@ -373,6 +429,7 @@ class LocalFirewallVpnService : VpnService() {
                         repository.preferences.setCurrentNetworkTransport(currentNetworkTransport.get().name)
                     }
                     restartTunnel(settings)
+                    requestTileStatesRefresh()
                 }
                 return START_STICKY
             }
@@ -384,6 +441,7 @@ class LocalFirewallVpnService : VpnService() {
             repository.preferences.setVpnDesiredEnabled(false)
             stopTunnel()
             stopForeground(STOP_FOREGROUND_REMOVE)
+            requestTileStatesRefresh()
             stopSelf()
         }
         super.onRevoke()
@@ -609,11 +667,9 @@ class LocalFirewallVpnService : VpnService() {
             .setBlocking(true)
 
         if (includeIpv6) {
-            runCatching {
-                builder.addAddress(subnet.tunIpv6, subnet.ipv6PrefixLength)
-                builder.addDnsServer(subnet.dnsIpv6)
-                builder.addRoute("::", 0)
-            }
+            builder.addAddress(subnet.tunIpv6, subnet.ipv6PrefixLength)
+            builder.addDnsServer(subnet.dnsIpv6)
+            builder.addRoute("::", 0)
         }
 
         BankingBypassManager.applyExclusionsToVpnBuilder(builder, policy)
@@ -646,6 +702,20 @@ class LocalFirewallVpnService : VpnService() {
         stopTunnelInternal()
         liveBlockedCounter.set(0L)
         repository.preferences.setVpnRunning(false)
+        requestTileStatesRefresh()
+    }
+
+    private fun requestTileStatesRefresh() {
+        runCatching {
+            TileService.requestListeningState(
+                applicationContext,
+                ComponentName(applicationContext, com.example.tile.LeakCordonTileService::class.java)
+            )
+            TileService.requestListeningState(
+                applicationContext,
+                ComponentName(applicationContext, com.example.tile.PaymentTileService::class.java)
+            )
+        }
     }
 
     private fun stopTunnelInternal() {
@@ -938,11 +1008,12 @@ class LocalFirewallVpnService : VpnService() {
                         DnsPacketParser.forwardDnsQueryWithFallback(
                             dnsQueryPayload = parsedDns.rawDnsPayload,
                             systemDnsServers = systemDnsSnapshot,
-                            protectSocket = { sock -> protect(sock) }
+                            protectSocket = { sock -> protect(sock) },
+                            preferIpv6 = (parsedDns.ipVersion == 6)
                         )
                     }
                     if (upstreamReply != null) {
-                        val cnames = DnsPacketParser.parseDnsResponseCnames(upstreamReply)
+                        val cnames = DnsPacketParser.extractCnameChain(upstreamReply)
                         val cnameVerdict = ruleEngine.evaluateCnameTargets(
                             queryDomain = parsedDns.domain,
                             cnameTargets = cnames,
@@ -951,7 +1022,7 @@ class LocalFirewallVpnService : VpnService() {
                             paymentSafeMode = paymentSafeMode
                         )
                         if (isAppAdBlockEnabled && cnameVerdict.blocked) {
-                            writePacket(DnsPacketParser.buildSinkholeDnsResponse(parsedDns, zeroIpAnswer = true))
+                            writePacket(DnsPacketParser.rewriteDnsResponseAsBlocked(parsedDns, zeroIpAnswer = true))
                             recordAndNotify(
                                 appLabel, ownerPkg, cnameVerdict.domain, parsedDns.qTypeName,
                                 true, BlockReason.CNAME_CLOAK, cnameVerdict.companyName, cnameVerdict.trackerCategory
@@ -1387,15 +1458,23 @@ class LocalFirewallVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val stopIntent = PendingIntent.getService(
+        val payToggleIntent = PendingIntent.getForegroundService(
             this,
-            1,
-            Intent(this, LocalFirewallVpnService::class.java).apply { action = ACTION_STOP },
+            2,
+            Intent(this, LocalFirewallVpnService::class.java).apply { action = ACTION_TOGGLE_PAYMENT_SAFE },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val pauseIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LocalFirewallVpnService::class.java).apply { action = ACTION_PAUSE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val safeModeActive = settings.isPaymentSafeModeCurrentlyActive()
         val statusMode = when {
-            settings.isPaymentSafeModeCurrentlyActive() -> "Payment Safe Mode (3m)"
+            safeModeActive -> "Payment Safe Mode (3m)"
             settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD ||
                 networkType == NetworkTransportType.PUBLIC_WIFI -> "Public Wi-Fi Guard"
             settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
@@ -1404,6 +1483,7 @@ class LocalFirewallVpnService : VpnService() {
         }
 
         val bodyText = "$statusMode · $blockedCount ads & trackers blocked locally"
+        val payActionLabel = if (safeModeActive) "End 3m Pay" else "3m Pay"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield_notification)
@@ -1414,9 +1494,67 @@ class LocalFirewallVpnService : VpnService() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openAppIntent)
             .addAction(
+                R.drawable.ic_payment_tile,
+                payActionLabel,
+                payToggleIntent
+            )
+            .addAction(
                 R.drawable.ic_shield_notification,
-                "Pause Cordon",
-                stopIntent
+                "Pause",
+                pauseIntent
+            )
+            .build()
+    }
+
+    private fun buildPausedNotification(settings: FirewallSettings): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val payToggleIntent = PendingIntent.getForegroundService(
+            this,
+            2,
+            Intent(this, LocalFirewallVpnService::class.java).apply { action = ACTION_TOGGLE_PAYMENT_SAFE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val resumeIntent = PendingIntent.getForegroundService(
+            this,
+            3,
+            Intent(this, LocalFirewallVpnService::class.java).apply { action = ACTION_START },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val safeModeActive = settings.isPaymentSafeModeCurrentlyActive()
+        val payActionLabel = if (safeModeActive) "End 3m Pay" else "3m Pay"
+        val bodyText = if (safeModeActive) {
+            "3m Pay active · Shield paused · Tap Resume to re-enable filter"
+        } else {
+            "Shield paused · Tap Resume to protect IPv4 & IPv6 traffic"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_shield_notification)
+            .setContentTitle(getString(R.string.vpn_notification_paused_title))
+            .setContentText(bodyText)
+            .setOngoing(false)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(openAppIntent)
+            .addAction(
+                R.drawable.ic_payment_tile,
+                payActionLabel,
+                payToggleIntent
+            )
+            .addAction(
+                R.drawable.ic_shield_notification,
+                "Resume",
+                resumeIntent
             )
             .build()
     }

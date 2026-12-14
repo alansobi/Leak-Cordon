@@ -2,17 +2,23 @@ package com.example
 
 import com.example.data.AppRuleEntity
 import com.example.data.BlockReason
+import com.example.data.ConfigBackupManager
 import com.example.data.CustomDomainRuleEntity
+import com.example.data.FilterListEntity
+import com.example.data.LeakCordonBackupConfig
 import com.example.data.TrafficLogEntity
 import com.example.data.TrafficLogExporter
 import com.example.data.prefs.FirewallSettings
+import com.example.data.prefs.ProtectionMode
 import com.example.engine.AssetRuleLoader
 import com.example.engine.BankingBypassManager
 import com.example.engine.CidrRange
 import com.example.engine.DnsPacketParser
+import com.example.engine.FilterListParser
 import com.example.engine.IpPacketHeader
 import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
+import com.example.engine.MappedDomainStore
 import com.example.engine.RuleEngine
 import com.example.engine.Socks5WireCodec
 import com.example.engine.StunPacketDetector
@@ -22,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -749,5 +756,278 @@ class LeakCordonEnginesTest {
         bos.write(0x00); bos.write(rdata.size)
         bos.write(rdata)
         return bos.toByteArray()
+    }
+
+    @Test
+    fun `filter list parser normalizes plain, hosts, and adblock syntaxes while skipping invalid lines`() {
+        assertEquals("ads.tracker.com", FilterListParser.parseDomainLine("ads.tracker.com"))
+        assertEquals("telemetry.example.org", FilterListParser.parseDomainLine("0.0.0.0 telemetry.example.org # inline"))
+        assertEquals("legacy.ads.net", FilterListParser.parseDomainLine("127.0.0.1   legacy.ads.net"))
+        assertEquals("metrics.vendor.io", FilterListParser.parseDomainLine("||Metrics.Vendor.IO^"))
+        assertEquals("beacon.shop.co", FilterListParser.parseDomainLine("||beacon.shop.co^${'$'}third-party,important"))
+
+        assertNull(FilterListParser.parseDomainLine("# comment line"))
+        assertNull(FilterListParser.parseDomainLine("! Title: OISD"))
+        assertNull(FilterListParser.parseDomainLine("@@||allowlist.example.com^"))
+        assertNull(FilterListParser.parseDomainLine("example.com##.ad-banner"))
+        assertNull(FilterListParser.parseDomainLine("0.0.0.0 localhost"))
+        assertNull(FilterListParser.parseDomainLine("::1 ip6-localhost"))
+    }
+
+    @Test
+    fun `mapped domain store compiles deduplicates and queries thousands of domains off-heap`() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "lc_store_${System.nanoTime()}")
+        try {
+            val feedA = File(tempDir, "feed_a.domains").apply {
+                parentFile.mkdirs()
+                bufferedWriter().use { w ->
+                    for (i in 0 until 2000) {
+                        w.write("tracker-$i.example.net")
+                        w.newLine()
+                    }
+                    w.write("shared-cloak.analytics.io")
+                    w.newLine()
+                }
+            }
+            val feedB = File(tempDir, "feed_b.domains").apply {
+                bufferedWriter().use { w ->
+                    w.write("shared-cloak.analytics.io")
+                    w.newLine()
+                    w.write("cloaked-cdn.metrics.org")
+                    w.newLine()
+                    for (i in 0 until 600) {
+                        w.write("adnode-$i.partner.co")
+                        w.newLine()
+                    }
+                }
+            }
+
+            MappedDomainStore(tempDir).use { store ->
+                val uniqueCount = store.compileFromFiles(listOf(feedA, feedB))
+                assertEquals(2602, uniqueCount)
+                assertEquals(2602, store.domainCount)
+                assertEquals("tracker-1499.example.net", store.findMatchingDomain("deep.sub.tracker-1499.example.net"))
+                assertEquals("cloaked-cdn.metrics.org", store.findMatchingDomain("edge.cloaked-cdn.metrics.org"))
+                assertNull(store.findMatchingDomain("safe-api.github.com"))
+
+                val engine = RuleEngine(LocalRuleBundle(), mappedDomainStore = store)
+                val v = engine.evaluateDomain("pixel.adnode-42.partner.co")
+                assertTrue(v.blocked)
+                assertEquals(BlockReason.HOST_BLOCK, v.blockReason)
+                assertEquals("filter:adnode-42.partner.co", v.matchedRule)
+            }
+
+            // Re-open existing compiled_filter_lists.bin without recompiling
+            MappedDomainStore(tempDir).use { reopened ->
+                assertEquals(2602, reopened.domainCount)
+                assertEquals("shared-cloak.analytics.io", reopened.findMatchingDomain("sub.shared-cloak.analytics.io"))
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `multi-hop cname uncloaking follows full chain and rewrites blocked ipv4 and ipv6 responses`() {
+        fun encodeName(name: String): ByteArray {
+            val out = ByteArrayOutputStream()
+            name.split('.').forEach { part ->
+                val b = part.toByteArray(StandardCharsets.US_ASCII)
+                out.write(b.size)
+                out.write(b)
+            }
+            out.write(0)
+            return out.toByteArray()
+        }
+
+        // Build QNAME=metrics.shop.com -> CNAME edge.firstparty.net -> CNAME final.remote-cloak.net -> A 1.2.3.4
+        val bos = ByteArrayOutputStream()
+        bos.write(0x55); bos.write(0x66) // TxID
+        bos.write(0x81); bos.write(0x80) // Response
+        bos.write(0x00); bos.write(0x01) // QDCOUNT=1
+        bos.write(0x00); bos.write(0x03) // ANCOUNT=3
+        bos.write(0x00); bos.write(0x00)
+        bos.write(0x00); bos.write(0x00)
+        bos.write(encodeName("metrics.shop.com")) // offset 12
+        bos.write(0x00); bos.write(0x01) // A
+        bos.write(0x00); bos.write(0x01) // IN
+
+        // RR1: pointer 0xC00C -> CNAME edge.firstparty.net
+        bos.write(0xC0); bos.write(0x0C)
+        bos.write(0x00); bos.write(0x05)
+        bos.write(0x00); bos.write(0x01)
+        bos.write(0x00); bos.write(0x00); bos.write(0x00); bos.write(60)
+        val hop1Offset = bos.size() + 2
+        val rdata1 = encodeName("edge.firstparty.net")
+        bos.write(0x00); bos.write(rdata1.size)
+        bos.write(rdata1)
+
+        // RR2: pointer to hop1Offset -> CNAME final.remote-cloak.net
+        bos.write(0xC0 or ((hop1Offset ushr 8) and 0x3F))
+        bos.write(hop1Offset and 0xFF)
+        bos.write(0x00); bos.write(0x05)
+        bos.write(0x00); bos.write(0x01)
+        bos.write(0x00); bos.write(0x00); bos.write(0x00); bos.write(60)
+        val hop2Offset = bos.size() + 2
+        val rdata2 = encodeName("final.remote-cloak.net")
+        bos.write(0x00); bos.write(rdata2.size)
+        bos.write(rdata2)
+
+        // RR3: A record for hop2Offset
+        bos.write(0xC0 or ((hop2Offset ushr 8) and 0x3F))
+        bos.write(hop2Offset and 0xFF)
+        bos.write(0x00); bos.write(0x01)
+        bos.write(0x00); bos.write(0x01)
+        bos.write(0x00); bos.write(0x00); bos.write(0x00); bos.write(60)
+        bos.write(0x00); bos.write(0x04)
+        bos.write(1); bos.write(2); bos.write(3); bos.write(4)
+
+        val chain = DnsPacketParser.extractCnameChain(bos.toByteArray())
+        assertEquals(listOf("edge.firstparty.net", "final.remote-cloak.net"), chain)
+
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "lc_cname_${System.nanoTime()}")
+        try {
+            val feed = File(tempDir, "cname.domains").apply {
+                parentFile.mkdirs()
+                writeText("remote-cloak.net\n")
+            }
+            MappedDomainStore(tempDir).use { store ->
+                store.compileFromFiles(listOf(feed))
+                val engine = RuleEngine(LocalRuleBundle(), mappedDomainStore = store)
+                val verdict = engine.evaluateCnameTargets("metrics.shop.com", chain)
+                assertTrue(verdict.blocked)
+                assertEquals(BlockReason.CNAME_CLOAK, verdict.blockReason)
+                assertTrue(verdict.matchedRule!!.contains("final.remote-cloak.net"))
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        // Verify rewriteDnsResponseAsBlocked emits 0.0.0.0 for A and :: for AAAA with TTL=60
+        val parsedV6 = DnsPacketParser.parseDnsQuery(
+            DnsPacketParser.buildTestIpv6UdpDnsQuery("metrics.shop.com", qType = 28),
+            DnsPacketParser.buildTestIpv6UdpDnsQuery("metrics.shop.com", qType = 28).size
+        )!!
+        val rewrittenV6 = DnsPacketParser.rewriteDnsResponseAsBlocked(parsedV6, zeroIpAnswer = true)
+        assertEquals(6, (rewrittenV6[0].toInt() ushr 4) and 0x0F)
+        // Last 16 bytes of AAAA answer must be :: (all zeros)
+        for (i in rewrittenV6.size - 16 until rewrittenV6.size) {
+            assertEquals(0, rewrittenV6[i].toInt() and 0xFF)
+        }
+    }
+
+    @Test
+    fun `ipv6 parity handles extension headers, ipv6 cidr ad ranges, doh ips, dot 853, and stun`() {
+        val engine = RuleEngine(LocalRuleBundle())
+
+        // 1. IPv6 CIDR ad range + DoH bypass IP + DoT 853
+        val v6CidrHit = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("2001:db8:ad::42").address,
+            destIpString = "2001:db8:ad::42",
+            destPort = 443
+        )
+        assertNotNull(v6CidrHit)
+        assertEquals(BlockReason.IP_AD_RANGE, v6CidrHit!!.blockReason)
+
+        val v6DohHit = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("2606:4700:4700::1111").address,
+            destIpString = "2606:4700:4700::1111",
+            destPort = 443
+        )
+        assertNotNull(v6DohHit)
+        assertEquals(BlockReason.DOH_LEAK, v6DohHit!!.blockReason)
+
+        val v6DotHit = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("2001:db8:1::9").address,
+            destIpString = "2001:db8:1::9",
+            destPort = 853
+        )
+        assertNotNull(v6DotHit)
+        assertEquals(BlockReason.DOH_LEAK, v6DotHit!!.blockReason)
+
+        // 2. IPv6 packet with Hop-by-Hop extension header (NextHdr=0 -> 8 bytes -> NextHdr=17 UDP) carrying STUN cookie
+        val udpAndStunLen = 8 + 20
+        val payloadLen = 8 + udpAndStunLen // 8B Hop-by-Hop + 28B UDP/STUN
+        val pkt = ByteArray(40 + payloadLen)
+        pkt[0] = 0x60
+        pkt[4] = ((payloadLen ushr 8) and 0xFF).toByte()
+        pkt[5] = (payloadLen and 0xFF).toByte()
+        pkt[6] = 0 // Hop-by-Hop Option header
+        pkt[7] = 64
+        pkt[40] = DnsPacketParser.PROTO_UDP.toByte() // nextHeader = UDP
+        pkt[41] = 0 // length = (0+1)*8 = 8 bytes
+        pkt[48] = 0xD0.toByte(); pkt[49] = 0x01 // srcPort
+        pkt[50] = 0x0D; pkt[51] = 0x96.toByte() // dstPort 3478
+        pkt[52] = 0x00; pkt[53] = 28 // UDP len
+        pkt[56] = 0x00; pkt[57] = 0x01 // STUN binding request
+        pkt[60] = 0x21; pkt[61] = 0x12; pkt[62] = 0xA4.toByte(); pkt[63] = 0x42 // STUN magic cookie
+
+        val hdr = DnsPacketParser.extractIpHeader(pkt, pkt.size)
+        assertNotNull(hdr)
+        assertEquals(6, hdr!!.ipVersion)
+        assertEquals(DnsPacketParser.PROTO_UDP, hdr.protocol)
+        assertEquals(48, hdr.headerLength)
+        assertEquals(3478, hdr.destPort)
+        assertTrue(StunPacketDetector.isStunPacket(hdr.destPort, pkt, pkt.size, hdr.headerLength))
+    }
+
+    @Test
+    fun `config backup manager round-trips complete firewall configuration json offline`() {
+        val original = LeakCordonBackupConfig(
+            schemaVersion = 1,
+            exportedAt = 1777777777000L,
+            settings = FirewallSettings(
+                protectionMode = ProtectionMode.STRICT_LOCKDOWN,
+                bankingAutoBypass = true,
+                strictTrackerBlocking = true,
+                screenOffLockdownEnabled = true,
+                blockDoHBypassEnabled = true,
+                blockWebRtcStunEnabled = false,
+                startOnBoot = true,
+                oemTelemetryBlockingEnabled = false,
+                socks5ProxyEnabled = true,
+                socks5Host = "127.0.0.1",
+                socks5Port = 9150
+            ),
+            customDomainRules = listOf(
+                CustomDomainRuleEntity("*.metrics.example.com", "BLOCK", "Custom", 1000L),
+                CustomDomainRuleEntity("regex:^promo-[0-9]+\\.shop\\.net$", "ALLOW", "Custom", 2000L)
+            ),
+            filterLists = listOf(
+                FilterListEntity("hagezi_multi_pro", "HaGeZi Multi PRO", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/hosts/pro.txt", isEnabled = true, isBuiltIn = true),
+                FilterListEntity("custom_1", "Personal Feed", "https://example.org/hosts.txt", isEnabled = false, isBuiltIn = false)
+            ),
+            appRules = listOf(
+                AppRuleEntity(
+                    packageName = "com.example.chat",
+                    appName = "Chat \"App\"",
+                    isBypassedForBanking = false,
+                    isInternetBlocked = false,
+                    isAdBlockEnabled = true,
+                    allowWifi = true,
+                    allowMobileData = false,
+                    blockWhenScreenOff = true,
+                    isQuarantined = false
+                )
+            )
+        )
+
+        val json = ConfigBackupManager.serializeConfigJson(original)
+        val parsed = ConfigBackupManager.parseConfigJson(json).getOrThrow()
+
+        assertEquals(ProtectionMode.STRICT_LOCKDOWN, parsed.settings.protectionMode)
+        assertFalse(parsed.settings.blockWebRtcStunEnabled)
+        assertFalse(parsed.settings.oemTelemetryBlockingEnabled)
+        assertTrue(parsed.settings.socks5ProxyEnabled)
+        assertEquals(9150, parsed.settings.socks5Port)
+        assertEquals(2, parsed.customDomainRules.size)
+        assertEquals("*.metrics.example.com", parsed.customDomainRules[0].domain)
+        assertEquals("ALLOW", parsed.customDomainRules[1].ruleType)
+        assertEquals(2, parsed.filterLists.size)
+        assertEquals("Personal Feed", parsed.filterLists[1].name)
+        assertEquals(1, parsed.appRules.size)
+        assertEquals("Chat \"App\"", parsed.appRules[0].appName)
+        assertFalse(parsed.appRules[0].allowMobileData)
+        assertTrue(parsed.appRules[0].blockWhenScreenOff)
     }
 }

@@ -172,6 +172,24 @@ class FirewallPreferences(private val context: Context) {
         context.firewallDataStore.edit { it[Keys.CURRENT_NETWORK_TRANSPORT] = transport }
     }
 
+    suspend fun applyBackupSettings(settings: FirewallSettings) {
+        val cleanHost = settings.socks5Host.trim().ifEmpty { "127.0.0.1" }
+        val cleanPort = settings.socks5Port.coerceIn(1, 65535)
+        context.firewallDataStore.edit { prefs ->
+            prefs[Keys.BANKING_AUTO_BYPASS] = settings.bankingAutoBypass
+            prefs[Keys.STRICT_TRACKER_BLOCKING] = settings.strictTrackerBlocking
+            prefs[Keys.SCREEN_OFF_LOCKDOWN] = settings.screenOffLockdownEnabled
+            prefs[Keys.BLOCK_DOH_BYPASS] = settings.blockDoHBypassEnabled
+            prefs[Keys.BLOCK_WEBRTC_STUN] = settings.blockWebRtcStunEnabled
+            prefs[Keys.START_ON_BOOT] = settings.startOnBoot
+            prefs[Keys.OEM_TELEMETRY_BLOCKING] = settings.oemTelemetryBlockingEnabled
+            prefs[Keys.SOCKS5_PROXY_ENABLED] = settings.socks5ProxyEnabled
+            prefs[Keys.SOCKS5_HOST] = cleanHost
+            prefs[Keys.SOCKS5_PORT] = cleanPort
+            prefs[Keys.PROTECTION_MODE] = settings.protectionMode.name
+        }
+    }
+
     suspend fun incrementTrafficCounters(blocked: Boolean) {
         context.firewallDataStore.edit { prefs ->
             prefs[Keys.PACKETS_INSPECTED_TOTAL] = (prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L) + 1L

@@ -46,6 +46,39 @@ data class CidrRange(
     }
 }
 
+data class Ipv6CidrRange(
+    val cidr: String,
+    private val prefixBytes: ByteArray,
+    private val prefixBits: Int
+) {
+    fun contains(ipBytes: ByteArray): Boolean {
+        if (ipBytes.size != 16 || prefixBytes.size != 16) return false
+        val fullBytes = prefixBits / 8
+        for (i in 0 until fullBytes) {
+            if (ipBytes[i] != prefixBytes[i]) return false
+        }
+        val remBits = prefixBits % 8
+        if (remBits > 0) {
+            val mask = (0xFF shl (8 - remBits)) and 0xFF
+            if ((ipBytes[fullBytes].toInt() and mask) != (prefixBytes[fullBytes].toInt() and mask)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    companion object {
+        fun parse(cidr: String): Ipv6CidrRange? {
+            val parts = cidr.trim().split('/')
+            if (parts.size != 2 || !parts[0].contains(':')) return null
+            val prefixBits = parts[1].toIntOrNull()?.takeIf { it in 0..128 } ?: return null
+            val addrBytes = runCatching { java.net.InetAddress.getByName(parts[0]).address }.getOrNull() ?: return null
+            if (addrBytes.size != 16) return null
+            return Ipv6CidrRange(cidr = cidr.trim(), prefixBytes = addrBytes, prefixBits = prefixBits)
+        }
+    }
+}
+
 data class TrackerAttribution(
     val company: String,
     val category: String
@@ -61,11 +94,12 @@ data class LocalRuleBundle(
     val dohLeakDomains: Set<String> = emptySet(),
     val cnameCloakRoots: Set<String> = emptySet(),
     val cidrAdRanges: List<CidrRange> = emptyList(),
+    val cidrV6AdRanges: List<Ipv6CidrRange> = emptyList(),
     val phishingDomains: Set<String> = emptySet()
 ) {
     val totalRuleCount: Int
         get() = blockedHosts.size + oemTelemetryHosts.size + regexAdPatterns.size +
-            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size + phishingDomains.size
+            dohLeakDomains.size + cnameCloakRoots.size + cidrAdRanges.size + cidrV6AdRanges.size + phishingDomains.size
 
     fun lookupAttribution(rawDomain: String): TrackerAttribution? {
         if (trackerCompanies.isEmpty()) return null
@@ -124,6 +158,7 @@ object AssetRuleLoader {
                     dohLeakDomains = patterns.dohDomains,
                     cnameCloakRoots = patterns.cnameRoots,
                     cidrAdRanges = patterns.cidrRanges,
+                    cidrV6AdRanges = patterns.cidrV6Ranges,
                     phishingDomains = patterns.phishingDomains
                 ).also { cachedBundle = it }
             }
@@ -194,6 +229,7 @@ object AssetRuleLoader {
         val dohDomains: Set<String> = emptySet(),
         val cnameRoots: Set<String> = emptySet(),
         val cidrRanges: List<CidrRange> = emptyList(),
+        val cidrV6Ranges: List<Ipv6CidrRange> = emptyList(),
         val phishingDomains: Set<String> = emptySet()
     )
 
@@ -202,6 +238,7 @@ object AssetRuleLoader {
         val doh = mutableSetOf<String>()
         val cname = mutableSetOf<String>()
         val cidrs = mutableListOf<CidrRange>()
+        val cidrV6s = mutableListOf<Ipv6CidrRange>()
         val phishing = mutableSetOf<String>()
         var section = ""
 
@@ -219,7 +256,10 @@ object AssetRuleLoader {
                     }
                     "[DOH_LEAK_DOMAINS]" -> doh.add(line.trimEnd('.').lowercase())
                     "[CNAME_CLOAK_ROOTS]" -> cname.add(line.trimEnd('.').lowercase())
-                    "[CIDR_AD_RANGES]" -> CidrRange.parse(line)?.let(cidrs::add)
+                    "[CIDR_AD_RANGES]" -> {
+                        CidrRange.parse(line)?.let(cidrs::add)
+                            ?: Ipv6CidrRange.parse(line)?.let(cidrV6s::add)
+                    }
                     "[PHISHING_DOMAINS]" -> phishing.add(line.trimEnd('.').lowercase())
                 }
             }
@@ -230,6 +270,7 @@ object AssetRuleLoader {
             dohDomains = doh,
             cnameRoots = cname,
             cidrRanges = cidrs,
+            cidrV6Ranges = cidrV6s,
             phishingDomains = phishing
         )
     }

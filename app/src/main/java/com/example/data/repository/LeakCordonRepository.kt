@@ -1,13 +1,17 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.Uri
 import com.example.FirewallApplication
 import com.example.data.AppDatabase
 import com.example.data.AppRuleEntity
 import com.example.data.BlockReason
+import com.example.data.ConfigBackupManager
 import com.example.data.CustomDomainRuleEntity
 import com.example.data.ExportedFileInfo
+import com.example.data.FilterListEntity
 import com.example.data.FirewallDao
+import com.example.data.LeakCordonBackupConfig
 import com.example.data.SanitizedLinkEntity
 import com.example.data.TrafficLogEntity
 import com.example.data.TrafficLogExporter
@@ -22,10 +26,12 @@ import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
 import com.example.engine.RuleEngine
 import com.example.engine.SanitizeResult
+import com.example.worker.FilterListSyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
+import java.util.UUID
 
 class LeakCordonRepository(
     private val context: Context,
@@ -44,10 +50,53 @@ class LeakCordonRepository(
     val customDomainRulesFlow: Flow<List<CustomDomainRuleEntity>> = dao.observeCustomDomainRules()
     val sanitizedLinksFlow: Flow<List<SanitizedLinkEntity>> = dao.observeSanitizedLinks()
     val totalStrippedParamsFlow: Flow<Int> = dao.observeTotalStrippedParams()
+    val filterListsFlow: Flow<List<FilterListEntity>> = dao.observeFilterLists()
 
     fun getLocalRuleBundle(): LocalRuleBundle = FirewallApplication.getRuleBundle(context)
 
     fun createRuleEngine(): RuleEngine = FirewallApplication.getRuleEngine(context)
+
+    fun getCompiledRemoteDomainCount(): Int =
+        FirewallApplication.getMappedDomainStore(context).domainCount
+
+    suspend fun ensureFilterListsSeeded() = withContext(Dispatchers.IO) {
+        dao.insertFilterListsIfMissing(FilterListEntity.defaultBuiltIns())
+    }
+
+    suspend fun toggleFilterList(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.updateFilterListEnabled(id, enabled)
+        FilterListSyncWorker.triggerLocalRecompile(context)
+    }
+
+    suspend fun addCustomFilterList(name: String, rawUrl: String): Result<FilterListEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUrl = rawUrl.trim()
+                val parsed = java.net.URL(cleanUrl)
+                require(parsed.protocol.equals("https", ignoreCase = true) && parsed.host.isNotBlank()) {
+                    "Enter a valid https:// filter list URL"
+                }
+                val cleanName = name.trim().ifEmpty { parsed.host }
+                val entity = FilterListEntity(
+                    id = "custom_${UUID.randomUUID().toString().take(8)}",
+                    name = cleanName,
+                    url = cleanUrl,
+                    isEnabled = true,
+                    ruleCount = 0,
+                    lastSyncedAt = 0L,
+                    lastStatus = "Pending sync",
+                    isBuiltIn = false
+                )
+                dao.upsertFilterList(entity)
+                entity
+            }
+        }
+
+    suspend fun removeCustomFilterList(id: String) = withContext(Dispatchers.IO) {
+        dao.deleteCustomFilterList(id)
+        FirewallApplication.getMappedDomainStore(context).deleteListCache(id)
+        FilterListSyncWorker.triggerLocalRecompile(context)
+    }
 
     suspend fun syncInstalledApps() = withContext(Dispatchers.IO) {
         val scanned = BankingBypassManager.scanInstalledApps(context)
@@ -279,5 +328,68 @@ class LeakCordonRepository(
 
     suspend fun clearSanitizedLinks() = withContext(Dispatchers.IO) {
         dao.clearSanitizedLinks()
+    }
+
+    suspend fun exportConfigJson(destinationUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            dao.insertFilterListsIfMissing(FilterListEntity.defaultBuiltIns())
+            val payload = LeakCordonBackupConfig(
+                settings = preferences.getSnapshot(),
+                customDomainRules = dao.getCustomDomainRulesOnce(),
+                filterLists = dao.getFilterListsOnce(),
+                appRules = dao.getAllAppRulesOnce()
+            )
+            val json = ConfigBackupManager.serializeConfigJson(payload)
+            ConfigBackupManager.writeJsonToUri(context, destinationUri, json).getOrThrow()
+            "Backed up ${payload.customDomainRules.size} rules, ${payload.filterLists.size} lists & ${payload.appRules.size} app policies"
+        }
+    }
+
+    suspend fun importConfigJson(sourceUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawJson = ConfigBackupManager.readJsonFromUri(context, sourceUri).getOrThrow()
+            val backup = ConfigBackupManager.parseConfigJson(rawJson).getOrThrow()
+
+            preferences.applyBackupSettings(backup.settings)
+            FirewallApplication.setOemTelemetryEnabled(context, backup.settings.oemTelemetryBlockingEnabled)
+
+            dao.clearCustomDomainRules()
+            if (backup.customDomainRules.isNotEmpty()) {
+                dao.upsertCustomDomainRules(backup.customDomainRules)
+            }
+
+            dao.insertFilterListsIfMissing(FilterListEntity.defaultBuiltIns())
+            if (backup.filterLists.isNotEmpty()) {
+                val existingLists = dao.getFilterListsOnce().associateBy { it.id }
+                val mergedLists = backup.filterLists.map { restored ->
+                    val prev = existingLists[restored.id]
+                    if (prev != null) {
+                        prev.copy(
+                            name = restored.name.ifEmpty { prev.name },
+                            url = if (prev.isBuiltIn) prev.url else restored.url,
+                            isEnabled = restored.isEnabled
+                        )
+                    } else {
+                        restored
+                    }
+                }
+                dao.upsertFilterLists(mergedLists)
+            }
+
+            if (backup.appRules.isNotEmpty()) {
+                val existingApps = dao.getAllAppRulesOnce().associateBy { it.packageName }
+                val mergedApps = backup.appRules.map { restored ->
+                    val prev = existingApps[restored.packageName]
+                    restored.copy(
+                        blockedCount = prev?.blockedCount ?: 0,
+                        lastUpdatedAt = System.currentTimeMillis()
+                    )
+                }
+                dao.upsertAppRules(mergedApps)
+            }
+
+            FilterListSyncWorker.triggerLocalRecompile(context)
+            "Restored ${backup.customDomainRules.size} rules, ${backup.filterLists.size} lists & ${backup.appRules.size} app policies"
+        }
     }
 }

@@ -119,9 +119,7 @@ fun CordonDashboardScreen(
     val isActive = state.settings.vpnCurrentlyRunning
     val safeModeActive = state.settings.isPaymentSafeModeCurrentlyActive()
     val bundle = state.ruleBundle
-    val quarantinedCount = remember(state.appRules) {
-        state.appRules.count { it.isQuarantined }
-    }
+    val quarantinedCount = state.quarantinedCount
 
     var probeText by remember { mutableStateOf("googleads.g.doubleclick.net") }
     var activePolicyInfo by remember { mutableStateOf<PolicyInfoPayload?>(null) }
@@ -152,7 +150,7 @@ fun CordonDashboardScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         if (state.screenGuardStatus.isVirtualDisplayActive) {
-            item {
+            item(key = "screen_guard") {
                 Row(
                     modifier = Modifier
                         .widthIn(max = 840.dp)
@@ -179,7 +177,7 @@ fun CordonDashboardScreen(
         }
 
         if (quarantinedCount > 0) {
-            item {
+            item(key = "quarantine_strip") {
                 QuarantinedAppsAlertStrip(
                     quarantinedCount = quarantinedCount,
                     onReviewClick = onReviewQuarantined
@@ -187,11 +185,11 @@ fun CordonDashboardScreen(
             }
         }
 
-        item {
+        item(key = "hero_section") {
             ShieldHeroSection(
                 isActive = isActive,
                 paymentSafeMode = safeModeActive,
-                totalRulesCount = bundle.totalRuleCount + state.customDomainRules.size,
+                totalRulesCount = bundle.totalRuleCount + state.customDomainRules.size + state.compiledRemoteDomainCount,
                 whitelistCount = bundle.essentialWhitelist.size,
                 onToggleVpn = onToggleVpn,
                 onTogglePaymentSafeMode = { onTogglePaymentBypass(!safeModeActive) }
@@ -199,7 +197,7 @@ fun CordonDashboardScreen(
         }
 
         // Split telemetry bar (compact developer readout)
-        item {
+        item(key = "telemetry_bar") {
             Surface(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
@@ -239,7 +237,7 @@ fun CordonDashboardScreen(
         }
 
         // Protection Mode segmented bar + live transport indicator
-        item {
+        item(key = "protection_mode") {
             ProtectionModeStrip(
                 selectedMode = state.settings.protectionMode,
                 currentNetworkTransport = state.settings.currentNetworkTransport,
@@ -263,7 +261,7 @@ fun CordonDashboardScreen(
         }
 
         // Shield Policy Controls as clean log/policy rows (tap label for technical dialog)
-        item {
+        item(key = "policy_controls") {
             Column(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
@@ -397,7 +395,7 @@ fun CordonDashboardScreen(
         }
 
         // Wire Probe (compact log bar; tap verdict line for full attribution dialog)
-        item {
+        item(key = "wire_probe") {
             Column(
                 modifier = Modifier
                     .widthIn(max = 840.dp)
@@ -848,25 +846,15 @@ private fun ShieldHeroSection(
         label = "cordonAccent"
     )
 
-    val infiniteTransition = rememberInfiniteTransition(label = "radarSweep")
-    val sweepAngle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "sweepAngle"
-    )
-    val breathScale by infiniteTransition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "breathScale"
-    )
+    val heroGlowBrush = remember(accentColor, isActive) {
+        Brush.radialGradient(
+            colors = listOf(
+                accentColor.copy(alpha = if (isActive) 0.13f else 0.04f),
+                Color.Transparent
+            ),
+            radius = 600f
+        )
+    }
 
     Surface(
         modifier = Modifier
@@ -878,15 +866,7 @@ private fun ShieldHeroSection(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = if (isActive) 0.13f else 0.04f),
-                            Color.Transparent
-                        ),
-                        radius = 600f
-                    )
-                )
+                .background(heroGlowBrush)
                 .padding(horizontal = 20.dp, vertical = 20.dp)
         ) {
             Column(
@@ -902,28 +882,10 @@ private fun ShieldHeroSection(
                         .testTag("vpn_shield_orb_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val maxRadius = (size.minDimension / 2f - 4.dp.toPx()) *
-                            if (isActive) breathScale else 1f
-
-                        drawCircle(
-                            color = accentColor.copy(alpha = if (isActive) 0.2f else 0.1f),
-                            radius = maxRadius,
-                            center = center,
-                            style = Stroke(width = 1.5.dp.toPx())
-                        )
-
-                        if (isActive) {
-                            drawArc(
-                                color = accentColor,
-                                startAngle = sweepAngle,
-                                sweepAngle = 64f,
-                                useCenter = false,
-                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                            )
-                        }
-                    }
+                    ShieldOrbRingCanvas(
+                        isActive = isActive,
+                        accentColor = accentColor
+                    )
 
                     Box(
                         modifier = Modifier
@@ -1058,3 +1020,63 @@ private fun ShieldHeroSection(
         }
     }
 }
+
+@Composable
+private fun ShieldOrbRingCanvas(
+    isActive: Boolean,
+    accentColor: Color
+) {
+    if (!isActive) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxRadius = size.minDimension / 2f - 4.dp.toPx()
+            drawCircle(
+                color = accentColor.copy(alpha = 0.1f),
+                radius = maxRadius,
+                center = center,
+                style = Stroke(width = 1.5.dp.toPx())
+            )
+        }
+        return
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "radarSweep")
+    val sweepAngle = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sweepAngle"
+    )
+    val breathScale = infiniteTransition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.03f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breathScale"
+    )
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val maxRadius = (size.minDimension / 2f - 4.dp.toPx()) * breathScale.value
+
+        drawCircle(
+            color = accentColor.copy(alpha = 0.2f),
+            radius = maxRadius,
+            center = center,
+            style = Stroke(width = 1.5.dp.toPx())
+        )
+        drawArc(
+            color = accentColor,
+            startAngle = sweepAngle.value,
+            sweepAngle = 64f,
+            useCenter = false,
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+        )
+    }
+}
+

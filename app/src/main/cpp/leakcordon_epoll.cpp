@@ -145,7 +145,7 @@ struct TcpFlow {
     uint64_t closingSinceMs = 0;
     std::vector<uint8_t> outBuf;
     size_t outOffset = 0;
-    uint8_t socksReplyBuf[32]{};
+    uint8_t socksReplyBuf[264]{};
     size_t socksReplyLen = 0;
     EpollToken token{EpollToken::Kind::TCP_SOCK, nullptr};
 };
@@ -755,7 +755,19 @@ public:
             flow.socksReplyLen += static_cast<size_t>(r);
             if (flow.socksReplyLen >= 4) {
                 uint8_t atyp = flow.socksReplyBuf[3];
-                size_t needed = (atyp == 0x01) ? 10 : ((atyp == 0x04) ? 22 : (6 + flow.socksReplyBuf[4]));
+                size_t needed = 10;
+                if (atyp == 0x01) {
+                    needed = 10;
+                } else if (atyp == 0x04) {
+                    needed = 22;
+                } else if (atyp == 0x03) {
+                    if (flow.socksReplyLen < 5) return;
+                    needed = 7u + static_cast<size_t>(flow.socksReplyBuf[4]);
+                }
+                if (needed > sizeof(flow.socksReplyBuf)) {
+                    closeTcpFlow(flow);
+                    return;
+                }
                 if (flow.socksReplyLen >= needed) {
                     if (flow.socksReplyBuf[0] != 0x05 || flow.socksReplyBuf[1] != 0x00) {
                         sendTcpPacket(
@@ -894,11 +906,35 @@ public:
             memcpy(key.srcIp, pkt + 12, 4);
             memcpy(key.dstIp, pkt + 16, 4);
         } else if (version == 6) {
-            ipHeaderLen = 40;
-            if (len < 48) return;
+            if (len < 40) return;
             totalLen = 40 + readU16(pkt, 4);
             if (totalLen > len) totalLen = len;
-            key.protocol = pkt[6];
+            uint8_t nextHdr = pkt[6];
+            size_t l4Offset = 40;
+            for (int ext = 0; ext < 8 && l4Offset + 2 <= totalLen; ++ext) {
+                if (nextHdr == 0 || nextHdr == 43 || nextHdr == 60) {
+                    uint8_t hdrNext = pkt[l4Offset];
+                    size_t extBytes = (static_cast<size_t>(pkt[l4Offset + 1]) + 1u) * 8u;
+                    if (extBytes < 8 || l4Offset + extBytes > totalLen) return;
+                    nextHdr = hdrNext;
+                    l4Offset += extBytes;
+                } else if (nextHdr == 44) {
+                    if (l4Offset + 8 > totalLen) return;
+                    nextHdr = pkt[l4Offset];
+                    l4Offset += 8;
+                } else if (nextHdr == 51) {
+                    uint8_t hdrNext = pkt[l4Offset];
+                    size_t ahBytes = (static_cast<size_t>(pkt[l4Offset + 1]) + 2u) * 4u;
+                    if (ahBytes < 12 || l4Offset + ahBytes > totalLen) return;
+                    nextHdr = hdrNext;
+                    l4Offset += ahBytes;
+                } else {
+                    break;
+                }
+            }
+            ipHeaderLen = l4Offset;
+            if (totalLen < ipHeaderLen + 8) return;
+            key.protocol = nextHdr;
             memcpy(key.srcIp, pkt + 8, 16);
             memcpy(key.dstIp, pkt + 24, 16);
         } else {
@@ -927,13 +963,20 @@ public:
             payload = pkt + ipHeaderLen + tcpHeaderLen;
             payloadLen = totalLen - ipHeaderLen - tcpHeaderLen;
         } else {
+            if (totalLen < ipHeaderLen + 8) return;
             payload = pkt + ipHeaderLen + 8;
-            payloadLen = (totalLen >= ipHeaderLen + 8) ? (totalLen - ipHeaderLen - 8) : 0;
+            payloadLen = totalLen - ipHeaderLen - 8;
         }
 
-        // Slow-path exception: Port 53 DNS always goes to 4-layer DNS RuleEngine handler
-        if (key.dstPort == 53 && key.protocol == kProtoUdp) {
-            jniHandleDns(env, pkt, len);
+        // Slow-path exception: Port 53 DNS (UDP and TCP DNS payloads) goes to 4-layer RuleEngine;
+        // bare TCP/53 SYN/control segments get RST+ACK so callers fall back cleanly to UDP/53.
+        if (key.dstPort == 53) {
+            if (key.protocol == kProtoUdp || payloadLen > 14) {
+                jniHandleDns(env, pkt, len);
+            } else {
+                uint32_t rstAck = tcpSeq + 1u;
+                sendTcpPacket(key.ipVersion, key.dstIp, key.srcIp, key.dstPort, key.srcPort, tcpAck, rstAck, kTcpRst | kTcpAck, nullptr, 0, 0);
+            }
             return;
         }
 
@@ -941,9 +984,17 @@ public:
         if (key.protocol == kProtoUdp &&
             stunBlockEnabled.load(std::memory_order_acquire) &&
             isStunPacket(key.dstPort, payload, payloadLen)) {
+            int32_t stunUid = -1;
+            ConntrackSlot* existingCt = lookupConntrack(key);
+            if (existingCt != nullptr) {
+                stunUid = existingCt->uid;
+            } else {
+                int64_t packed = jniResolveFlow(env, key);
+                stunUid = static_cast<int32_t>(packed >> 32);
+            }
             char ipBuf[64]{};
             formatIpString(key.ipVersion, key.dstIp, ipBuf, sizeof(ipBuf));
-            jniNotifyBlocked(env, -1, ipBuf, "STUN:UDP", kReasonStun);
+            jniNotifyBlocked(env, stunUid, ipBuf, "STUN:UDP", kReasonStun);
             return;
         }
 

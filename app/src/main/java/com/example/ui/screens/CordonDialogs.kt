@@ -179,9 +179,14 @@ fun TrafficLogDetailDialog(
                     valueColor = MaterialTheme.colorScheme.onSurface
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                val verdictPrefix = when {
+                    !log.isBlocked -> "ALLOWED"
+                    log.blockReason == BlockReason.CNAME_CLOAK.name -> "BLOCK (CNAME)"
+                    else -> "BLOCKED"
+                }
                 DialogKeyValueLine(
                     label = "VERDICT / REASON",
-                    value = "${if (log.isBlocked) "BLOCKED" else "ALLOWED"} (${log.blockReason})",
+                    value = "$verdictPrefix (${log.blockReason})",
                     valueColor = verdictColor
                 )
                 DialogKeyValueLine(
@@ -800,3 +805,88 @@ fun PrivacyScopeDialog(onDismiss: () -> Unit) {
         }
     )
 }
+
+@Composable
+fun AddFilterListDialog(
+    onAdd: (name: String, url: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var nameInput by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+    val trimmedUrl = urlInput.trim()
+    val isValidHttps = trimmedUrl.startsWith("https://", ignoreCase = true) && trimmedUrl.length > 10
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text("Add Remote Filter List", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Supports plain domains, 0.0.0.0 hosts files, and ||domain^ AdBlock syntax. Compiled to disk-mapped storage (<40 MB RAM).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    singleLine = true,
+                    label = { Text("List Name (optional)") },
+                    placeholder = { Text("My Custom Blocklist") },
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_filter_list_name_input")
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    singleLine = true,
+                    label = { Text("HTTPS Feed URL") },
+                    placeholder = { Text("https://example.com/hosts.txt") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_filter_list_url_input")
+                )
+                if (trimmedUrl.isNotEmpty() && !isValidHttps) {
+                    Text(
+                        text = "URL must begin with https://",
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onAdd(nameInput.trim(), trimmedUrl)
+                    onDismiss()
+                },
+                enabled = isValidHttps,
+                modifier = Modifier.testTag("add_filter_list_confirm")
+            ) {
+                Text("Add & Sync")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+

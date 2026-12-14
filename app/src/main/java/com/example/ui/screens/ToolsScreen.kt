@@ -28,15 +28,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CustomDomainRuleEntity
+import com.example.data.FilterListEntity
 import com.example.data.SanitizedLinkEntity
 import com.example.ui.MainUiState
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -79,6 +83,12 @@ fun ToolsScreen(
     onExportCsv: () -> Unit,
     onExportPcap: () -> Unit,
     onUpdateSocks5Config: (Boolean, String, Int) -> Unit,
+    onToggleFilterList: (String, Boolean) -> Unit,
+    onAddFilterList: (String, String) -> Unit,
+    onRemoveFilterList: (String) -> Unit,
+    onSyncFilterListsNow: () -> Unit,
+    onExportConfigJson: () -> Unit,
+    onImportConfigJson: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -91,6 +101,7 @@ fun ToolsScreen(
     var selectedCustomRule by remember { mutableStateOf<CustomDomainRuleEntity?>(null) }
     var showSocksDialog by remember { mutableStateOf(false) }
     var showPrivacyGuideDialog by remember { mutableStateOf(false) }
+    var showAddFilterListDialog by remember { mutableStateOf(false) }
 
     if (showLatestSanitizeDialog) {
         state.lastSanitizeResult?.let { result ->
@@ -157,6 +168,13 @@ fun ToolsScreen(
         PrivacyScopeDialog(onDismiss = { showPrivacyGuideDialog = false })
     }
 
+    if (showAddFilterListDialog) {
+        AddFilterListDialog(
+            onAdd = onAddFilterList,
+            onDismiss = { showAddFilterListDialog = false }
+        )
+    }
+
     LazyColumn(
         modifier = modifier
             .widthIn(max = 840.dp)
@@ -165,7 +183,7 @@ fun ToolsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // 1. Compact URL Sanitizer bar
-        item {
+        item(key = "url_sanitizer_bar") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionMiniHeader(
                     left = "URL SANITIZER",
@@ -308,7 +326,7 @@ fun ToolsScreen(
         }
 
         // 2. Utility Console Rows (SOCKS5 Proxy + Exports + Leak Guide)
-        item {
+        item(key = "network_system_rows") {
             Column(modifier = Modifier.fillMaxWidth()) {
                 SectionMiniHeader(
                     left = "NETWORK & SYSTEM",
@@ -427,6 +445,65 @@ fun ToolsScreen(
 
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
+                // Offline Config Backup & Restore (.json via SAF)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Backup,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Config Backup (.json)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Profiles, toggles, rules, lists & app overrides",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onExportConfigJson,
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("export_config_json_button")
+                    ) {
+                        Text("Export", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    }
+                    FilledTonalButton(
+                        onClick = onImportConfigJson,
+                        shape = RoundedCornerShape(6.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 40.dp)
+                            .testTag("import_config_json_button")
+                    ) {
+                        Text("Import", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
                 // Privacy Scope & Leak Guide row -> opens dialog
                 Row(
                     modifier = Modifier
@@ -469,8 +546,82 @@ fun ToolsScreen(
             }
         }
 
+        // 2B. Remote Filter Lists & Low-RAM Auto-Sync
+        item(key = "filter_lists_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionMiniHeader(
+                    left = "FILTER LISTS (${state.compiledRemoteDomainCount} COMPILED)",
+                    right = "WI-FI 24H AUTO-SYNC"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onSyncFilterListsNow,
+                        enabled = !state.isSyncingFilterLists,
+                        shape = MaterialTheme.shapes.small,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("sync_filter_lists_button")
+                    ) {
+                        if (state.isSyncingFilterLists) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Syncing...", maxLines = 1, softWrap = false)
+                        } else {
+                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Now", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = { showAddFilterListDialog = true },
+                        shape = MaterialTheme.shapes.small,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 44.dp)
+                            .testTag("open_add_filter_list_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Custom URL", maxLines = 1, softWrap = false)
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
+        if (state.filterLists.isNotEmpty()) {
+            items(
+                items = state.filterLists,
+                key = { "fl_${it.id}" },
+                contentType = { "filter_list_row" }
+            ) { filterList ->
+                FilterListLogRow(
+                    filterList = filterList,
+                    onToggle = { enabled -> onToggleFilterList(filterList.id, enabled) },
+                    onRemove = { onRemoveFilterList(filterList.id) }
+                )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
         // 3. Custom Domain & Regex Rules
-        item {
+        item(key = "custom_rules_header") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionMiniHeader(
                     left = "CUSTOM RULES (${state.customDomainRules.size})",
@@ -543,7 +694,11 @@ fun ToolsScreen(
         }
 
         if (state.customDomainRules.isNotEmpty()) {
-            items(state.customDomainRules, key = { "rule_${it.domain}" }) { rule ->
+            items(
+                items = state.customDomainRules,
+                key = { "rule_${it.domain}" },
+                contentType = { "custom_rule_row" }
+            ) { rule ->
                 CustomRuleLogRow(
                     rule = rule,
                     onClick = { selectedCustomRule = rule },
@@ -555,7 +710,7 @@ fun ToolsScreen(
 
         // 4. Recent Clean Links log list
         if (state.sanitizedLinks.isNotEmpty()) {
-            item {
+            item(key = "sanitized_links_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -584,7 +739,11 @@ fun ToolsScreen(
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
 
-            items(state.sanitizedLinks, key = { "link_${it.id}" }) { link ->
+            items(
+                items = state.sanitizedLinks,
+                key = { "link_${it.id}" },
+                contentType = { "sanitized_link_row" }
+            ) { link ->
                 SanitizedHistoryLogRow(
                     item = link,
                     onClick = {
@@ -597,7 +756,7 @@ fun ToolsScreen(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(8.dp)) }
+        item(key = "tools_bottom_spacer") { Spacer(modifier = Modifier.height(8.dp)) }
     }
 }
 
@@ -731,3 +890,70 @@ private fun sharePlainText(context: Context, text: String) {
     }
     context.startActivity(Intent.createChooser(intent, "Share Clean Link"))
 }
+
+@Composable
+private fun FilterListLogRow(
+    filterList: FilterListEntity,
+    onToggle: (Boolean) -> Unit,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = filterList.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${filterList.lastStatus} · ${filterList.url.removePrefix("https://")}",
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (filterList.lastStatus.startsWith("Failed", ignoreCase = true)) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (!filterList.isBuiltIn) {
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("delete_filter_list_${filterList.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Remove ${filterList.name}",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Switch(
+            checked = filterList.isEnabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                uncheckedBorderColor = Color.Transparent
+            ),
+            modifier = Modifier.testTag("toggle_filter_list_${filterList.id}")
+        )
+    }
+}
+

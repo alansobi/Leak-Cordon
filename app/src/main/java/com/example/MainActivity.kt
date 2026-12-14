@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,9 +21,6 @@ import androidx.activity.viewModels
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.core.animation.doOnEnd
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.background
@@ -35,6 +33,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -70,7 +70,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,11 +86,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import com.example.ui.AppFilterTab
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AppsFirewallScreen
@@ -95,6 +93,7 @@ import com.example.ui.screens.CordonDashboardScreen
 import com.example.ui.screens.InspectorScreen
 import com.example.ui.screens.ToolsScreen
 import com.example.ui.theme.LeakCordonTheme
+import kotlinx.coroutines.launch
 
 private sealed class CordonDestination(
     val route: String,
@@ -139,11 +138,15 @@ private sealed class CordonDestination(
 class MainActivity : ComponentActivity() {
 
     private val mainViewModel: MainViewModel by viewModels()
+    private var pendingTileVpnStart by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_START_VPN, false) == true) {
+            pendingTileVpnStart = true
+        }
 
         splashScreen.setKeepOnScreenCondition {
             !mainViewModel.isStartupReady.value
@@ -172,23 +175,39 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             LeakCordonTheme(darkTheme = true, dynamicColor = false) {
-                LeakCordonAppShell(viewModel = mainViewModel)
+                LeakCordonAppShell(
+                    viewModel = mainViewModel,
+                    pendingTileVpnStart = pendingTileVpnStart,
+                    onConsumedTileVpnStart = { pendingTileVpnStart = false }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_REQUEST_START_VPN, false)) {
+            pendingTileVpnStart = true
+        }
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_START_VPN = "extra_request_start_vpn"
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LeakCordonAppShell(
-    viewModel: MainViewModel = viewModel()
+    viewModel: MainViewModel = viewModel(),
+    pendingTileVpnStart: Boolean = false,
+    onConsumedTileVpnStart: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: CordonDestination.Shield.route
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(uiState.exportOutcome) {
         val outcome = uiState.exportOutcome ?: return@LaunchedEffect
@@ -255,6 +274,29 @@ private fun LeakCordonAppShell(
         }
     }
 
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportConfigJson(uri)
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importConfigJson(uri)
+        }
+    }
+
+    LaunchedEffect(pendingTileVpnStart) {
+        if (pendingTileVpnStart) {
+            onConsumedTileVpnStart()
+            requestStartCordon()
+        }
+    }
+
     val destinations = remember {
         listOf(
             CordonDestination.Shield,
@@ -264,23 +306,32 @@ private fun LeakCordonAppShell(
         )
     }
 
-    val currentDestination = remember(currentRoute) {
-        destinations.firstOrNull { it.route == currentRoute } ?: CordonDestination.Shield
-    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { destinations.size })
+    val currentDestination = destinations[pagerState.currentPage]
+    val currentRoute = currentDestination.route
 
     val navigateTo: (CordonDestination) -> Unit = { dest ->
-        navController.navigate(dest.route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+        val idx = destinations.indexOf(dest).coerceAtLeast(0)
+        if (idx != pagerState.currentPage) {
+            coroutineScope.launch {
+                pagerState.animateScrollToPage(
+                    page = idx,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                )
             }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
-    val quarantinedCount = remember(uiState.appRules) {
-        uiState.appRules.count { it.isQuarantined }
+    BackHandler(enabled = pagerState.currentPage != 0) {
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(
+                page = 0,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+            )
+        }
     }
+
+    val quarantinedCount = uiState.quarantinedCount
 
     val isActive = uiState.settings.vpnCurrentlyRunning
     val safeMode = uiState.settings.isPaymentSafeModeCurrentlyActive()
@@ -463,86 +514,77 @@ private fun LeakCordonAppShell(
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = CordonDestination.Shield.route,
-                    enterTransition = {
-                        fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
-                            scaleIn(
-                                initialScale = 0.985f,
-                                animationSpec = tween(240, easing = FastOutSlowInEasing)
-                            )
-                    },
-                    exitTransition = {
-                        fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
-                    },
-                    popEnterTransition = {
-                        fadeIn(animationSpec = tween(240, easing = FastOutSlowInEasing)) +
-                            scaleIn(
-                                initialScale = 0.985f,
-                                animationSpec = tween(240, easing = FastOutSlowInEasing)
-                            )
-                    },
-                    popExitTransition = {
-                        fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing))
-                    },
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 3,
+                    key = { index -> destinations[index].route },
                     modifier = Modifier.weight(1f)
-                ) {
-                    composable(CordonDestination.Shield.route) {
-                        CordonDashboardScreen(
-                            state = uiState,
-                            onToggleVpn = { enable ->
-                                if (enable) requestStartCordon() else viewModel.stopVpnService()
-                            },
-                            onToggleBankingAutoBypass = viewModel::toggleBankingAutoBypass,
-                            onTogglePaymentBypass = viewModel::togglePaymentBypass,
-                            onToggleStrictBlocking = viewModel::toggleStrictBlocking,
-                            onToggleScreenOffLockdown = viewModel::toggleScreenOffLockdown,
-                            onToggleBlockDoHBypass = viewModel::toggleBlockDoHBypass,
-                            onToggleWebRtcStun = viewModel::toggleWebRtcStun,
-                            onToggleStartOnBoot = viewModel::toggleStartOnBoot,
-                            onToggleOemTelemetryBlocking = viewModel::toggleOemTelemetryBlocking,
-                            onSetProtectionMode = viewModel::setProtectionMode,
-                            onReviewQuarantined = {
-                                viewModel.selectAppFilter(AppFilterTab.QUARANTINED)
-                                navigateTo(CordonDestination.Apps)
-                            },
-                            onProbeDomain = viewModel::probeDomain
-                        )
-                    }
-                    composable(CordonDestination.Inspector.route) {
-                        InspectorScreen(
-                            state = uiState,
-                            onSelectFilter = viewModel::selectTelemetryFilter,
-                            onAddCustomRule = viewModel::addCustomDomainRule,
-                            onClearLogs = viewModel::clearTrafficLogs
-                        )
-                    }
-                    composable(CordonDestination.Apps.route) {
-                        AppsFirewallScreen(
-                            state = uiState,
-                            onSearchChange = viewModel::updateAppSearchQuery,
-                            onSelectFilter = viewModel::selectAppFilter,
-                            onSetBypassForBanking = viewModel::setBypassForBanking,
-                            onSetInternetBlocked = viewModel::setInternetBlocked,
-                            onSetAllowWifi = viewModel::setAllowWifi,
-                            onSetAllowMobileData = viewModel::setAllowMobileData,
-                            onSetBlockWhenScreenOff = viewModel::setBlockWhenScreenOff,
-                            onSetQuarantined = viewModel::setQuarantined,
-                            onRefreshApps = viewModel::refreshInstalledApps
-                        )
-                    }
-                    composable(CordonDestination.Tools.route) {
-                        ToolsScreen(
-                            state = uiState,
-                            onAddCustomRule = viewModel::addCustomDomainRule,
-                            onRemoveCustomRule = viewModel::removeCustomDomainRule,
-                            onSanitizeLink = viewModel::sanitizeLink,
-                            onClearSanitizerHistory = viewModel::clearSanitizedLinks,
-                            onExportCsv = viewModel::exportLogsCsv,
-                            onExportPcap = viewModel::exportLogsPcap,
-                            onUpdateSocks5Config = viewModel::updateSocks5Config
-                        )
+                ) { page ->
+                    when (destinations[page]) {
+                        CordonDestination.Shield -> {
+                            CordonDashboardScreen(
+                                state = uiState,
+                                onToggleVpn = { enable ->
+                                    if (enable) requestStartCordon() else viewModel.stopVpnService()
+                                },
+                                onToggleBankingAutoBypass = viewModel::toggleBankingAutoBypass,
+                                onTogglePaymentBypass = viewModel::togglePaymentBypass,
+                                onToggleStrictBlocking = viewModel::toggleStrictBlocking,
+                                onToggleScreenOffLockdown = viewModel::toggleScreenOffLockdown,
+                                onToggleBlockDoHBypass = viewModel::toggleBlockDoHBypass,
+                                onToggleWebRtcStun = viewModel::toggleWebRtcStun,
+                                onToggleStartOnBoot = viewModel::toggleStartOnBoot,
+                                onToggleOemTelemetryBlocking = viewModel::toggleOemTelemetryBlocking,
+                                onSetProtectionMode = viewModel::setProtectionMode,
+                                onReviewQuarantined = {
+                                    viewModel.selectAppFilter(AppFilterTab.QUARANTINED)
+                                    navigateTo(CordonDestination.Apps)
+                                },
+                                onProbeDomain = viewModel::probeDomain
+                            )
+                        }
+                        CordonDestination.Inspector -> {
+                            InspectorScreen(
+                                state = uiState,
+                                onSelectFilter = viewModel::selectTelemetryFilter,
+                                onAddCustomRule = viewModel::addCustomDomainRule,
+                                onClearLogs = viewModel::clearTrafficLogs
+                            )
+                        }
+                        CordonDestination.Apps -> {
+                            AppsFirewallScreen(
+                                state = uiState,
+                                onSearchChange = viewModel::updateAppSearchQuery,
+                                onSelectFilter = viewModel::selectAppFilter,
+                                onSetBypassForBanking = viewModel::setBypassForBanking,
+                                onSetInternetBlocked = viewModel::setInternetBlocked,
+                                onSetAllowWifi = viewModel::setAllowWifi,
+                                onSetAllowMobileData = viewModel::setAllowMobileData,
+                                onSetBlockWhenScreenOff = viewModel::setBlockWhenScreenOff,
+                                onSetQuarantined = viewModel::setQuarantined,
+                                onRefreshApps = viewModel::refreshInstalledApps
+                            )
+                        }
+                        CordonDestination.Tools -> {
+                            ToolsScreen(
+                                state = uiState,
+                                onAddCustomRule = viewModel::addCustomDomainRule,
+                                onRemoveCustomRule = viewModel::removeCustomDomainRule,
+                                onSanitizeLink = viewModel::sanitizeLink,
+                                onClearSanitizerHistory = viewModel::clearSanitizedLinks,
+                                onExportCsv = viewModel::exportLogsCsv,
+                                onExportPcap = viewModel::exportLogsPcap,
+                                onUpdateSocks5Config = viewModel::updateSocks5Config,
+                                onToggleFilterList = viewModel::toggleFilterList,
+                                onAddFilterList = viewModel::addCustomFilterList,
+                                onRemoveFilterList = viewModel::removeCustomFilterList,
+                                onSyncFilterListsNow = viewModel::syncFilterListsNow,
+                                onExportConfigJson = { exportBackupLauncher.launch("leak-cordon-backup.json") },
+                                onImportConfigJson = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            )
+                        }
                     }
                 }
             }

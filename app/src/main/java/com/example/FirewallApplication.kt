@@ -5,13 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import com.example.data.AppDatabase
+import com.example.data.FilterListEntity
 import com.example.engine.AssetRuleLoader
 import com.example.engine.LocalRuleBundle
+import com.example.engine.MappedDomainStore
 import com.example.engine.RuleEngine
+import com.example.worker.FilterListSyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 
 class FirewallApplication : Application() {
 
@@ -26,12 +30,25 @@ class FirewallApplication : Application() {
         @Volatile
         private var cachedRuleEngine: RuleEngine? = null
 
+        @Volatile
+        private var cachedMappedDomainStore: MappedDomainStore? = null
+
+        fun getMappedDomainStore(context: Context): MappedDomainStore {
+            cachedMappedDomainStore?.let { return it }
+            return synchronized(this) {
+                cachedMappedDomainStore ?: MappedDomainStore(
+                    File(context.applicationContext.filesDir, "filter_store")
+                ).also { cachedMappedDomainStore = it }
+            }
+        }
+
         fun getRuleBundle(context: Context): LocalRuleBundle {
             cachedRuleBundle?.let { return it }
             return synchronized(this) {
                 cachedRuleBundle ?: AssetRuleLoader.loadFromAssets(context.applicationContext).also { loaded ->
                     cachedRuleBundle = loaded
-                    cachedRuleEngine = RuleEngine(loaded)
+                    val store = getMappedDomainStore(context)
+                    cachedRuleEngine = RuleEngine(loaded, mappedDomainStore = store)
                 }
             }
         }
@@ -39,9 +56,16 @@ class FirewallApplication : Application() {
         fun getRuleEngine(context: Context): RuleEngine {
             cachedRuleEngine?.let { return it }
             val bundle = getRuleBundle(context)
+            val store = getMappedDomainStore(context)
             return synchronized(this) {
-                cachedRuleEngine ?: RuleEngine(bundle).also { cachedRuleEngine = it }
+                cachedRuleEngine ?: RuleEngine(bundle, mappedDomainStore = store).also { cachedRuleEngine = it }
             }
+        }
+
+        fun refreshRuleEngineFilterStore(context: Context) {
+            val store = getMappedDomainStore(context)
+            store.reload()
+            getRuleEngine(context).mappedDomainStore = store
         }
 
         /**
@@ -63,9 +87,13 @@ class FirewallApplication : Application() {
         database = AppDatabase.getInstance(this)
         createNotificationChannels()
 
-        // Warm up the 4-layer offline blocklists & allowlists off the main thread at startup.
+        // Warm up the 4-layer offline blocklists, mmap store & periodic unmetered filter sync off the main thread.
         appScope.launch {
+            runCatching {
+                database.firewallDao().insertFilterListsIfMissing(FilterListEntity.defaultBuiltIns())
+            }
             getRuleEngine(applicationContext)
+            runCatching { FilterListSyncWorker.schedulePeriodicUnmeteredSync(applicationContext) }
         }
     }
 

@@ -152,9 +152,38 @@ object DnsPacketParser {
     private fun extractIpv6Header(packet: ByteArray, length: Int): IpPacketHeader? {
         if (length < 40) return null
         val payloadLen = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
-        val nextHeader = packet[6].toInt() and 0xFF
+        var nextHeader = packet[6].toInt() and 0xFF
         val srcIp = packet.copyOfRange(8, 24)
         val dstIp = packet.copyOfRange(24, 40)
+
+        // Walk IPv6 extension headers (Hop-by-Hop=0, Routing=43, Fragment=44, Auth=51, DestOpts=60)
+        var l4Offset = 40
+        var extCount = 0
+        while (extCount < 8 && l4Offset + 2 <= length) {
+            when (nextHeader) {
+                0, 43, 60 -> {
+                    val hdrNext = packet[l4Offset].toInt() and 0xFF
+                    val extLenBytes = ((packet[l4Offset + 1].toInt() and 0xFF) + 1) * 8
+                    if (extLenBytes < 8 || l4Offset + extLenBytes > length) return null
+                    nextHeader = hdrNext
+                    l4Offset += extLenBytes
+                }
+                44 -> {
+                    if (l4Offset + 8 > length) return null
+                    nextHeader = packet[l4Offset].toInt() and 0xFF
+                    l4Offset += 8
+                }
+                51 -> {
+                    val hdrNext = packet[l4Offset].toInt() and 0xFF
+                    val ahLenBytes = ((packet[l4Offset + 1].toInt() and 0xFF) + 2) * 4
+                    if (ahLenBytes < 12 || l4Offset + ahLenBytes > length) return null
+                    nextHeader = hdrNext
+                    l4Offset += ahLenBytes
+                }
+                else -> break
+            }
+            extCount++
+        }
 
         var srcPort = 0
         var dstPort = 0
@@ -164,24 +193,24 @@ object DnsPacketParser {
         var tcpHeaderLen = 20
         var tcpWin = 65535
 
-        if ((nextHeader == PROTO_TCP || nextHeader == PROTO_UDP) && length >= 44) {
-            srcPort = ((packet[40].toInt() and 0xFF) shl 8) or (packet[41].toInt() and 0xFF)
-            dstPort = ((packet[42].toInt() and 0xFF) shl 8) or (packet[43].toInt() and 0xFF)
+        if ((nextHeader == PROTO_TCP || nextHeader == PROTO_UDP) && length >= l4Offset + 4) {
+            srcPort = ((packet[l4Offset].toInt() and 0xFF) shl 8) or (packet[l4Offset + 1].toInt() and 0xFF)
+            dstPort = ((packet[l4Offset + 2].toInt() and 0xFF) shl 8) or (packet[l4Offset + 3].toInt() and 0xFF)
         }
-        if (nextHeader == PROTO_TCP && length >= 54) {
-            seq = readUInt32(packet, 44)
-            ack = readUInt32(packet, 48)
-            tcpHeaderLen = (((packet[52].toInt() ushr 4) and 0x0F) * 4).coerceAtLeast(20)
-            tcpFlags = packet[53].toInt() and 0xFF
-            if (length >= 56) {
-                tcpWin = ((packet[54].toInt() and 0xFF) shl 8) or (packet[55].toInt() and 0xFF)
+        if (nextHeader == PROTO_TCP && length >= l4Offset + 14) {
+            seq = readUInt32(packet, l4Offset + 4)
+            ack = readUInt32(packet, l4Offset + 8)
+            tcpHeaderLen = (((packet[l4Offset + 12].toInt() ushr 4) and 0x0F) * 4).coerceAtLeast(20)
+            tcpFlags = packet[l4Offset + 13].toInt() and 0xFF
+            if (length >= l4Offset + 16) {
+                tcpWin = ((packet[l4Offset + 14].toInt() and 0xFF) shl 8) or (packet[l4Offset + 15].toInt() and 0xFF)
             }
         }
 
         return IpPacketHeader(
             ipVersion = 6,
             protocol = nextHeader,
-            headerLength = 40,
+            headerLength = l4Offset,
             totalLength = (40 + payloadLen).coerceAtMost(length),
             sourceIp = srcIp,
             destIp = dstIp,
@@ -266,43 +295,79 @@ object DnsPacketParser {
     }
 
     /**
-     * Layer 3 CNAME extractor: parses DNS wire-format response packets and returns all CNAME targets
-     * found in the Answer section so RuleEngine can unmask first-party CNAME cloaks.
+     * Layer 3 CNAME uncloaker: parses all RRs in the Answer section of an upstream DNS reply,
+     * follows every CNAME (TYPE=5) chain (including 0xC0 compression pointers with cycle protection),
+     * and returns the ordered list of canonical domains for inspection.
      */
-    fun parseDnsResponseCnames(dnsPayload: ByteArray, length: Int = dnsPayload.size): List<String> {
+    fun extractCnameChain(dnsPayload: ByteArray, length: Int = dnsPayload.size): List<String> {
         if (length < 12) return emptyList()
         val qdCount = ((dnsPayload[4].toInt() and 0xFF) shl 8) or (dnsPayload[5].toInt() and 0xFF)
         val anCount = ((dnsPayload[6].toInt() and 0xFF) shl 8) or (dnsPayload[7].toInt() and 0xFF)
         if (anCount == 0) return emptyList()
 
         var pos = 12
+        val qnames = ArrayList<String>(qdCount.coerceAtMost(8))
         repeat(qdCount) {
             val res = readDomainName(dnsPayload, length, pos, 0) ?: return emptyList()
+            qnames.add(res.first)
             pos = res.second + 4
             if (pos > length) return emptyList()
         }
 
-        val cnames = mutableListOf<String>()
+        val edges = LinkedHashMap<String, MutableList<String>>()
+        val allTargets = mutableListOf<String>()
         repeat(anCount) {
-            if (pos >= length) return cnames
-            val nameRes = readDomainName(dnsPayload, length, pos, 0) ?: return cnames
+            if (pos >= length) return@repeat
+            val nameRes = readDomainName(dnsPayload, length, pos, 0) ?: return@repeat
+            val ownerName = nameRes.first
             pos = nameRes.second
-            if (pos + 10 > length) return cnames
+            if (pos + 10 > length) return@repeat
 
             val rrType = ((dnsPayload[pos].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 1].toInt() and 0xFF)
             val rdLength = ((dnsPayload[pos + 8].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 9].toInt() and 0xFF)
             pos += 10
-            if (pos + rdLength > length) return cnames
+            if (pos + rdLength > length) return@repeat
 
             if (rrType == 5) { // CNAME
                 readDomainName(dnsPayload, pos + rdLength, pos, 0)?.let { (target, _) ->
-                    cnames.add(target)
+                    edges.getOrPut(ownerName) { mutableListOf() }.add(target)
+                    allTargets.add(target)
                 }
             }
             pos += rdLength
         }
-        return cnames
+
+        if (allTargets.isEmpty()) return emptyList()
+
+        val orderedChain = LinkedHashSet<String>()
+        val visitedNodes = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        qnames.forEach { queue.addLast(it) }
+
+        while (queue.isNotEmpty() && visitedNodes.size < 32) {
+            val current = queue.removeFirst()
+            if (!visitedNodes.add(current)) continue
+            edges[current]?.forEach { nextTarget ->
+                orderedChain.add(nextTarget)
+                if (nextTarget !in visitedNodes) {
+                    queue.addLast(nextTarget)
+                }
+            }
+        }
+        // Include any additional Answer CNAME targets not directly rooted at QNAME
+        allTargets.forEach { orderedChain.add(it) }
+        return orderedChain.toList()
     }
+
+    fun parseDnsResponseCnames(dnsPayload: ByteArray, length: Int = dnsPayload.size): List<String> =
+        extractCnameChain(dnsPayload, length)
+
+    /**
+     * Rewrites a blocked DNS query/response into a local sinkhole reply (`0.0.0.0` for `A`,
+     * `::` for `AAAA`, TTL `60s`) wrapped in UDP/IPv4 or IPv6 headers ready for tun0.
+     */
+    fun rewriteDnsResponseAsBlocked(query: ParsedDnsPacket, zeroIpAnswer: Boolean = true): ByteArray =
+        buildSinkholeDnsResponse(query, zeroIpAnswer)
 
     /**
      * Crafts an instant local sinkhole DNS response (0.0.0.0 for A, :: for AAAA, or NXDOMAIN)
@@ -631,9 +696,15 @@ object DnsPacketParser {
     fun forwardDnsQueryWithFallback(
         dnsQueryPayload: ByteArray,
         systemDnsServers: List<String>,
-        protectSocket: (DatagramSocket) -> Boolean
+        protectSocket: (DatagramSocket) -> Boolean,
+        preferIpv6: Boolean = false
     ): ByteArray? {
-        val candidates = (systemDnsServers + CLEAN_UPSTREAM_DNS_LIST + CLEAN_UPSTREAM_DNS_V6_LIST).distinct()
+        val fallbackPool = if (preferIpv6) {
+            CLEAN_UPSTREAM_DNS_V6_LIST + CLEAN_UPSTREAM_DNS_LIST
+        } else {
+            CLEAN_UPSTREAM_DNS_LIST + CLEAN_UPSTREAM_DNS_V6_LIST
+        }
+        val candidates = (systemDnsServers + fallbackPool).distinct()
         for (dnsIp in candidates) {
             val response = runCatching {
                 DatagramSocket().use { socket ->
@@ -878,8 +949,10 @@ object DnsPacketParser {
         var jumped = false
         var endOffset = startOffset
         var hops = 0
+        val visitedOffsets = HashSet<Int>(8)
 
-        while (pos < limit && hops < 64) {
+        while (pos in dnsBaseOffset until limit && hops < 64) {
+            if (!visitedOffsets.add(pos)) return null
             hops++
             val len = packet[pos].toInt() and 0xFF
             if (len == 0) {
@@ -889,8 +962,10 @@ object DnsPacketParser {
             if ((len and 0xC0) == 0xC0) {
                 if (pos + 1 >= limit) return null
                 val ptr = ((len and 0x3F) shl 8) or (packet[pos + 1].toInt() and 0xFF)
+                val targetPos = dnsBaseOffset + ptr
+                if (targetPos < dnsBaseOffset || targetPos >= limit) return null
                 if (!jumped) endOffset = pos + 2
-                pos = dnsBaseOffset + ptr
+                pos = targetPos
                 jumped = true
                 continue
             }

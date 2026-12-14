@@ -160,4 +160,45 @@ interface FirewallDao {
 
     @Query("DELETE FROM sanitized_links")
     suspend fun clearSanitizedLinks()
+
+    // === Remote Filter Lists ===
+    @Query("SELECT * FROM filter_lists ORDER BY isBuiltIn DESC, name ASC")
+    fun observeFilterLists(): Flow<List<FilterListEntity>>
+
+    @Query("SELECT * FROM filter_lists ORDER BY isBuiltIn DESC, name ASC")
+    suspend fun getFilterListsOnce(): List<FilterListEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFilterList(filterList: FilterListEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFilterLists(filterLists: List<FilterListEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertFilterListsIfMissing(filterLists: List<FilterListEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAppRules(rules: List<AppRuleEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomDomainRules(rules: List<CustomDomainRuleEntity>)
+
+    @Query("DELETE FROM custom_domain_rules")
+    suspend fun clearCustomDomainRules()
+
+    @Query("UPDATE filter_lists SET isEnabled = :enabled WHERE id = :id")
+    suspend fun updateFilterListEnabled(id: String, enabled: Boolean)
+
+    @Query(
+        "UPDATE filter_lists SET ruleCount = :ruleCount, lastSyncedAt = :lastSyncedAt, lastStatus = :lastStatus WHERE id = :id"
+    )
+    suspend fun updateFilterListSyncStatus(
+        id: String,
+        ruleCount: Int,
+        lastSyncedAt: Long,
+        lastStatus: String
+    )
+
+    @Query("DELETE FROM filter_lists WHERE id = :id AND isBuiltIn = 0")
+    suspend fun deleteCustomFilterList(id: String)
 }

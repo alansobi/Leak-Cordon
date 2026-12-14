@@ -1,9 +1,5 @@
 package com.example.ui.screens
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,19 +45,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AppRuleEntity
-import com.example.engine.BankingBypassManager
 import com.example.ui.AppFilterTab
 import com.example.ui.MainUiState
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.util.rememberAppIconBitmap
 
 @Composable
 fun AppsFirewallScreen(
@@ -77,46 +70,18 @@ fun AppsFirewallScreen(
     onRefreshApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     var selectedPackageName by remember { mutableStateOf<String?>(null) }
 
     val selectedApp = remember(selectedPackageName, state.appRules) {
         selectedPackageName?.let { pkg -> state.appRules.firstOrNull { it.packageName == pkg } }
     }
 
-    val quarantinedCount = remember(state.appRules) {
-        state.appRules.count { it.isQuarantined }
-    }
-
-    val filteredApps = remember(state.appRules, state.appSearchQuery, state.appFilterTab) {
-        val query = state.appSearchQuery.trim().lowercase()
-        state.appRules.filter { app ->
-            val matchesQuery = query.isEmpty() ||
-                app.appName.lowercase().contains(query) ||
-                app.packageName.lowercase().contains(query)
-            val matchesTab = when (state.appFilterTab) {
-                AppFilterTab.ALL -> true
-                AppFilterTab.QUARANTINED -> app.isQuarantined
-                AppFilterTab.BANKING -> app.isBypassedForBanking
-                AppFilterTab.BLOCKED -> app.isInternetBlocked || (!app.allowWifi && !app.allowMobileData)
-            }
-            matchesQuery && matchesTab
-        }
-    }
+    val quarantinedCount = state.quarantinedCount
+    val filteredApps = state.filteredAppRules
 
     selectedApp?.let { app ->
-        val isAutoDetectedBanking = remember(app.packageName, app.appName, state.ruleBundle.bankingPackages) {
-            BankingBypassManager.isBankingOrGovernmentApp(
-                packageName = app.packageName,
-                appLabel = app.appName,
-                allowlist = state.ruleBundle.bankingPackages
-            )
-        }
-        val appIcon = remember(app.packageName) {
-            runCatching {
-                drawableToImageBitmap(context.packageManager.getApplicationIcon(app.packageName))
-            }.getOrNull()
-        }
+        val isAutoDetectedBanking = app.packageName in state.autoDetectedBankingPackages
+        val appIcon = rememberAppIconBitmap(app.packageName)
         AppFirewallDetailDialog(
             app = app,
             appIcon = appIcon,
@@ -308,18 +273,12 @@ fun AppsFirewallScreen(
                     .fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
-                items(filteredApps, key = { it.packageName }) { app ->
-                    val isAutoDetectedBanking = remember(
-                        app.packageName,
-                        app.appName,
-                        state.ruleBundle.bankingPackages
-                    ) {
-                        BankingBypassManager.isBankingOrGovernmentApp(
-                            packageName = app.packageName,
-                            appLabel = app.appName,
-                            allowlist = state.ruleBundle.bankingPackages
-                        )
-                    }
+                items(
+                    items = filteredApps,
+                    key = { it.packageName },
+                    contentType = { "app_row" }
+                ) { app ->
+                    val isAutoDetectedBanking = app.packageName in state.autoDetectedBankingPackages
                     AppFirewallLogRow(
                         app = app,
                         isAutoDetectedBanking = isAutoDetectedBanking,
@@ -344,12 +303,7 @@ private fun AppFirewallLogRow(
     onClick: () -> Unit,
     onApproveQuarantine: () -> Unit
 ) {
-    val context = LocalContext.current
-    val appIconBitmap = remember(app.packageName) {
-        runCatching {
-            drawableToImageBitmap(context.packageManager.getApplicationIcon(app.packageName))
-        }.getOrNull()
-    }
+    val appIconBitmap = rememberAppIconBitmap(app.packageName)
 
     val effectiveBypass = isAutoDetectedBanking || app.isBypassedForBanking
     val effectiveWifi = !app.isInternetBlocked && !app.isQuarantined && app.allowWifi
@@ -482,15 +436,3 @@ private fun AppFirewallLogRow(
     }
 }
 
-private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap {
-    if (drawable is BitmapDrawable && drawable.bitmap != null) {
-        return drawable.bitmap.asImageBitmap()
-    }
-    val width = drawable.intrinsicWidth.coerceAtLeast(64)
-    val height = drawable.intrinsicHeight.coerceAtLeast(64)
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    drawable.setBounds(0, 0, canvas.width, canvas.height)
-    drawable.draw(canvas)
-    return bitmap.asImageBitmap()
-}
