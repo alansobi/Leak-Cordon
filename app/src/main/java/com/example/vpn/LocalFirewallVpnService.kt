@@ -35,12 +35,15 @@ import com.example.data.prefs.FirewallSettings
 import com.example.data.prefs.ProtectionMode
 import com.example.data.repository.LeakCordonRepository
 import com.example.engine.BankingBypassManager
+import com.example.engine.DnsOverTlsForwarder
 import com.example.engine.DnsPacketParser
+import com.example.engine.DnsUpstreamPlan
 import com.example.engine.NetworkTransportType
 import com.example.engine.RuleEngine
 import com.example.engine.ScreenGuardDetector
 import com.example.engine.SocketUidResolver
 import com.example.engine.StunPacketDetector
+import com.example.engine.SystemDnsDetector
 import com.example.engine.TunSubnetConfig
 import com.example.engine.TunnelAppPolicy
 import kotlinx.coroutines.CancellationException
@@ -100,6 +103,7 @@ class LocalFirewallVpnService : VpnService() {
     private var settingsObserverJob: Job? = null
     private var appRulesObserverJob: Job? = null
     private var customRulesObserverJob: Job? = null
+    private var dnsSnapshotObserverJob: Job? = null
     private var logConsumerJob: Job? = null
 
     @Volatile
@@ -112,6 +116,8 @@ class LocalFirewallVpnService : VpnService() {
     private lateinit var screenGuardDetector: ScreenGuardDetector
     private lateinit var socketUidResolver: SocketUidResolver
     private lateinit var sharedRuleEngine: RuleEngine
+    private lateinit var systemDnsDetector: SystemDnsDetector
+    private lateinit var dotForwarder: DnsOverTlsForwarder
 
     private data class CachedDnsEntry(
         val payload: ByteArray,
@@ -131,7 +137,6 @@ class LocalFirewallVpnService : VpnService() {
 
     private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
     private val blockedFlowLogCooldown = ConcurrentHashMap<String, Long>()
-    private val cachedSystemDnsServers = AtomicReference<List<String>>(emptyList())
     private val logChannel = Channel<PendingTrafficLog>(
         capacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -218,11 +223,12 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     private fun handlePhysicalNetworkStateChange(cm: ConnectivityManager?) {
-        cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+        systemDnsDetector.refreshNow(excludedVirtualIps = activeSubnet.reservedIpSet())
         val detected = resolvePhysicalNetworkTransport(cm)
         val previous = currentNetworkTransport.getAndSet(detected)
         if (previous != detected) {
             dnsCache.clear()
+            dotForwarder.resetPool()
             // Synchronously swap activePolicy before async tunnel rebuild so blocked mobile-data apps drop immediately.
             rebuildActivePolicySnapshot()
             serviceScope.launch {
@@ -264,6 +270,8 @@ class LocalFirewallVpnService : VpnService() {
         screenGuardDetector = ScreenGuardDetector(applicationContext)
         socketUidResolver = SocketUidResolver(applicationContext)
         sharedRuleEngine = FirewallApplication.getRuleEngine(applicationContext)
+        systemDnsDetector = FirewallApplication.getSystemDnsDetector(applicationContext)
+        dotForwarder = DnsOverTlsForwarder()
         latestAllowlistPackages = repository.getLocalRuleBundle().bankingPackages
         ensureNotificationChannel()
 
@@ -271,7 +279,8 @@ class LocalFirewallVpnService : VpnService() {
         isScreenOff.set(runCatching { pm?.isInteractive == false }.getOrDefault(false))
 
         val cm = getSystemService(ConnectivityManager::class.java)
-        cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+        systemDnsDetector.startMonitoring()
+        systemDnsDetector.refreshNow(excludedVirtualIps = activeSubnet.reservedIpSet())
         val initialTransport = resolvePhysicalNetworkTransport(cm)
         currentNetworkTransport.set(initialTransport)
         runCatching { cm?.registerDefaultNetworkCallback(defaultNetworkCallback) }
@@ -296,9 +305,36 @@ class LocalFirewallVpnService : VpnService() {
         }
         runCatching { screenGuardDetector.startMonitoring() }
 
+        dnsSnapshotObserverJob = serviceScope.launch {
+            var lastHost: String? = systemDnsDetector.snapshot.value.privateDnsServerName
+            var lastServers: List<String> = systemDnsDetector.snapshot.value.systemDnsServers
+            var lastResolved: List<String> = systemDnsDetector.snapshot.value.resolvedPrivateDnsIps
+            systemDnsDetector.snapshot.collect { snap ->
+                if (snap.privateDnsServerName != lastHost ||
+                    snap.systemDnsServers != lastServers ||
+                    snap.resolvedPrivateDnsIps != lastResolved
+                ) {
+                    lastHost = snap.privateDnsServerName
+                    lastServers = snap.systemDnsServers
+                    lastResolved = snap.resolvedPrivateDnsIps
+                    dnsCache.clear()
+                    dotForwarder.resetPool()
+                    invalidateFastPathCaches()
+                }
+            }
+        }
+
         settingsObserverJob = serviceScope.launch {
+            var prevDnsMode = liveSettings.dnsUpstreamMode
+            var prevCustomHost = liveSettings.customDotHostname
             repository.settingsFlow.collect { latest ->
                 liveSettings = latest
+                if (latest.dnsUpstreamMode != prevDnsMode || latest.customDotHostname != prevCustomHost) {
+                    prevDnsMode = latest.dnsUpstreamMode
+                    prevCustomHost = latest.customDotHostname
+                    dnsCache.clear()
+                    dotForwarder.resetPool()
+                }
                 // Instant dynamic toggle without restarting the VPN tunnel:
                 sharedRuleEngine.oemTelemetryEnabled =
                     latest.oemTelemetryBlockingEnabled || latest.protectionMode == ProtectionMode.STRICT_LOCKDOWN
@@ -452,11 +488,14 @@ class LocalFirewallVpnService : VpnService() {
         settingsObserverJob?.cancel()
         appRulesObserverJob?.cancel()
         customRulesObserverJob?.cancel()
+        dnsSnapshotObserverJob?.cancel()
         safeModeTimerJob?.cancel()
         packetLoopJob?.cancel()
         logConsumerJob?.cancel()
         runCatching { tunProxy?.close() }
         tunProxy = null
+        runCatching { dotForwarder.close() }
+        runCatching { systemDnsDetector.stopMonitoring() }
         runCatching { logChannel.close() }
         dnsCache.clear()
         blockedFlowLogCooldown.clear()
@@ -565,11 +604,14 @@ class LocalFirewallVpnService : VpnService() {
     private suspend fun restartTunnel(settings: FirewallSettings) = tunnelMutex.withLock {
         stopTunnelInternal()
         dnsCache.clear()
+        dotForwarder.resetPool()
         schedulePaymentSafeModeAutoRestore(settings)
         startForegroundWithType(settings)
 
         val cm = getSystemService(ConnectivityManager::class.java)
-        cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
+        val subnet = TunSubnetConfig.generateEphemeral()
+        activeSubnet = subnet
+        systemDnsDetector.refreshNow(excludedVirtualIps = subnet.reservedIpSet())
 
         val ruleBundle = repository.getLocalRuleBundle()
         latestAllowlistPackages = ruleBundle.bankingPackages
@@ -599,9 +641,6 @@ class LocalFirewallVpnService : VpnService() {
             this,
             Manifest.permission.INTERNET
         ) == PackageManager.PERMISSION_GRANTED
-
-        val subnet = TunSubnetConfig.generateEphemeral()
-        activeSubnet = subnet
 
         // Try dual-stack IPv4+IPv6 first; fall back to IPv4-only on IPv6-disabled kernels/carriers.
         val pfd = establishTunnel(
@@ -780,11 +819,18 @@ class LocalFirewallVpnService : VpnService() {
                     return ((owner.uid.toLong() and 0xFFFFFFFFL) shl 32) or 2L
                 }
 
+                val dnsSnap = systemDnsDetector.snapshot.value
+                val allowedDotIps = if (dnsSnap.privateDnsServerName != null) {
+                    dnsSnap.resolvedPrivateDnsIpBytes
+                } else {
+                    emptyList()
+                }
                 val ipVerdict = ruleEngine.evaluateDestinationIp(
                     destIpBytes = dstIp,
                     destIpString = destIpStr,
                     destPort = dstPort,
-                    blockPublicDnsBypass = live.blockDoHBypassEnabled && !paymentSafe
+                    blockPublicDnsBypass = live.blockDoHBypassEnabled && !paymentSafe,
+                    allowedDotServerIpBytes = allowedDotIps
                 )
 
                 if (isAppInternetBlocked || (isAppAdBlockEnabled && ipVerdict != null)) {
@@ -856,11 +902,11 @@ class LocalFirewallVpnService : VpnService() {
                 dispatchDnsQuery(
                     parsedDns = parsedDns,
                     ipHeader = header,
+                    ownerUid = owner.uid,
                     ownerPkg = owner.packageName,
                     appLabel = owner.appName,
                     hasInternetPermission = hasInternetPermission,
                     ruleEngine = ruleEngine,
-                    cm = cm,
                     writePacket = { pkt -> NativeEpollBridge.writePacket(pkt) }
                 )
             }
@@ -912,16 +958,17 @@ class LocalFirewallVpnService : VpnService() {
     private fun dispatchDnsQuery(
         parsedDns: com.example.engine.ParsedDnsPacket,
         ipHeader: com.example.engine.IpPacketHeader,
+        ownerUid: Int,
         ownerPkg: String,
         appLabel: String,
         hasInternetPermission: Boolean,
         ruleEngine: RuleEngine,
-        cm: ConnectivityManager?,
         writePacket: (ByteArray) -> Unit
     ) {
         val policy = activePolicy
         val settings = liveSettings
         val customRules = liveCustomRules
+        val sysDnsSnapshot = systemDnsDetector.snapshot.value
         val isQuarantined = ownerPkg in policy.quarantinedPackages
         val isNetworkPolicyBlocked = ownerPkg in policy.networkPolicyBlockedPackages
         val isAppInternetBlocked = ownerPkg in policy.internetBlockedPackages
@@ -948,13 +995,28 @@ class LocalFirewallVpnService : VpnService() {
             return
         }
 
-        val domainVerdict = ruleEngine.evaluateDomain(
-            rawDomain = parsedDns.domain,
-            customRules = customRules,
-            strictMode = strictModeEffective,
-            paymentSafeMode = paymentSafeMode,
-            screenOffLockdown = screenLockdown
-        )
+        // Allow Android OS / netd (UID < 10000) to resolve the system's configured Private DNS hostname
+        // without hitting the browser DoH-bypass blocklist.
+        val isSystemPrivateDnsHostLookup = ownerUid < 10000 &&
+            !sysDnsSnapshot.privateDnsServerName.isNullOrBlank() &&
+            parsedDns.domain.equals(sysDnsSnapshot.privateDnsServerName, ignoreCase = true)
+
+        val domainVerdict = if (isSystemPrivateDnsHostLookup) {
+            com.example.engine.DomainVerdict(
+                domain = parsedDns.domain.lowercase(),
+                blocked = false,
+                blockReason = BlockReason.ALLOWED,
+                matchedRule = "system_private_dns"
+            )
+        } else {
+            ruleEngine.evaluateDomain(
+                rawDomain = parsedDns.domain,
+                customRules = customRules,
+                strictMode = strictModeEffective,
+                paymentSafeMode = paymentSafeMode,
+                screenOffLockdown = screenLockdown
+            )
+        }
 
         if (isAppAdBlockEnabled && domainVerdict.blocked) {
             if (parsedDns.isTcp) {
@@ -992,8 +1054,10 @@ class LocalFirewallVpnService : VpnService() {
         }
 
         if (dnsInFlightSemaphore.tryAcquire()) {
-            val systemDnsSnapshot = cachedSystemDnsServers.get().ifEmpty {
-                resolveNonVpnSystemDnsServers(cm).also { cachedSystemDnsServers.set(it) }
+            val refreshedSnapshot = if (sysDnsSnapshot.systemDnsServers.isEmpty() && sysDnsSnapshot.privateDnsServerName == null) {
+                systemDnsDetector.refreshNow(excludedVirtualIps = activeSubnet.reservedIpSet())
+            } else {
+                sysDnsSnapshot
             }
             serviceScope.launch {
                 try {
@@ -1005,12 +1069,43 @@ class LocalFirewallVpnService : VpnService() {
                             protectTcpSocket = { sock -> protect(sock) }
                         )
                     } else {
-                        DnsPacketParser.forwardDnsQueryWithFallback(
-                            dnsQueryPayload = parsedDns.rawDnsPayload,
-                            systemDnsServers = systemDnsSnapshot,
-                            protectSocket = { sock -> protect(sock) },
-                            preferIpv6 = (parsedDns.ipVersion == 6)
-                        )
+                        when (val plan = SystemDnsDetector.resolveUpstreamPlan(settings, refreshedSnapshot)) {
+                            is DnsUpstreamPlan.DoT -> {
+                                val targetIps = if (plan.candidateIps.isNotEmpty()) {
+                                    plan.candidateIps
+                                } else {
+                                    systemDnsDetector.resolveDotTargetIps(
+                                        hostname = plan.sniHostname,
+                                        protectUdpSocket = { ds -> protect(ds) }
+                                    )
+                                }
+                                val dotReply = dotForwarder.forwardQuery(
+                                    dnsQueryPayload = parsedDns.rawDnsPayload,
+                                    sniHostname = plan.sniHostname,
+                                    candidateIps = targetIps,
+                                    protectSocket = { sock -> protect(sock) },
+                                    preferIpv6 = (parsedDns.ipVersion == 6)
+                                )
+                                dotReply ?: if (plan.fallbackPlainDnsIps.isNotEmpty()) {
+                                    DnsPacketParser.forwardDnsQueryWithFallback(
+                                        dnsQueryPayload = parsedDns.rawDnsPayload,
+                                        systemDnsServers = plan.fallbackPlainDnsIps,
+                                        protectSocket = { sock -> protect(sock) },
+                                        preferIpv6 = (parsedDns.ipVersion == 6)
+                                    )
+                                } else {
+                                    null
+                                }
+                            }
+                            is DnsUpstreamPlan.PlainUdp -> {
+                                DnsPacketParser.forwardDnsQueryWithFallback(
+                                    dnsQueryPayload = parsedDns.rawDnsPayload,
+                                    systemDnsServers = plan.servers,
+                                    protectSocket = { sock -> protect(sock) },
+                                    preferIpv6 = (parsedDns.ipVersion == 6)
+                                )
+                            }
+                        }
                     }
                     if (upstreamReply != null) {
                         val cnames = DnsPacketParser.extractCnameChain(upstreamReply)
@@ -1061,10 +1156,7 @@ class LocalFirewallVpnService : VpnService() {
         val buffer = ByteArray(32767)
         val fastConntrackCache = HashMap<Long, FastFlowVerdict>(1024)
         var lastGeneration = conntrackGeneration.get()
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        if (cachedSystemDnsServers.get().isEmpty()) {
-            cachedSystemDnsServers.set(resolveNonVpnSystemDnsServers(cm))
-        }
+        systemDnsDetector.refreshNow(excludedVirtualIps = activeSubnet.reservedIpSet())
 
         fun writePacketToTun(packet: ByteArray) {
             synchronized(tunWriteLock) {
@@ -1161,11 +1253,11 @@ class LocalFirewallVpnService : VpnService() {
                         dispatchDnsQuery(
                             parsedDns = parsedDns,
                             ipHeader = ipHeader,
+                            ownerUid = owner.uid,
                             ownerPkg = ownerPkg,
                             appLabel = appLabel,
                             hasInternetPermission = hasInternetPermission,
                             ruleEngine = ruleEngine,
-                            cm = cm,
                             writePacket = ::writePacketToTun
                         )
                         continue
@@ -1230,11 +1322,18 @@ class LocalFirewallVpnService : VpnService() {
                         continue
                     }
 
+                    val dnsSnap = systemDnsDetector.snapshot.value
+                    val allowedDotIps = if (dnsSnap.privateDnsServerName != null) {
+                        dnsSnap.resolvedPrivateDnsIpBytes
+                    } else {
+                        emptyList()
+                    }
                     val ipVerdict = ruleEngine.evaluateDestinationIp(
                         destIpBytes = ipHeader.destIp,
                         destIpString = ipHeader.destIpString,
                         destPort = ipHeader.destPort,
-                        blockPublicDnsBypass = settings.blockDoHBypassEnabled && !paymentSafeMode
+                        blockPublicDnsBypass = settings.blockDoHBypassEnabled && !paymentSafeMode,
+                        allowedDotServerIpBytes = allowedDotIps
                     )
 
                     if (isAppInternetBlocked || (isAppAdBlockEnabled && ipVerdict != null) || !hasInternetPermission) {
@@ -1403,31 +1502,6 @@ class LocalFirewallVpnService : VpnService() {
             networkType = currentNetworkTransport.get()
         )
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
-    }
-
-    private fun resolveNonVpnSystemDnsServers(cm: ConnectivityManager?): List<String> {
-        if (cm == null) return emptyList()
-        val reservedVirtualIps = activeSubnet.reservedIpSet()
-        return runCatching {
-            @Suppress("DEPRECATION")
-            cm.allNetworks.mapNotNull { net ->
-                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
-                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
-                val props = cm.getLinkProperties(net) ?: return@mapNotNull null
-                val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                val score = (if (isValidated) 10 else 0) + (if (isWifi) 2 else 0)
-                score to props.dnsServers.mapNotNull { addr ->
-                    addr.hostAddress
-                        ?.substringBefore('%')
-                        ?.takeIf { it.isNotBlank() && it !in reservedVirtualIps }
-                }
-            }
-                .sortedByDescending { it.first }
-                .flatMap { it.second }
-                .distinct()
-        }.getOrDefault(emptyList())
     }
 
     private fun ensureNotificationChannel() {

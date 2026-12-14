@@ -2,6 +2,8 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import com.example.data.prefs.DnsUpstreamMode
+import com.example.data.prefs.FirewallPreferences
 import com.example.data.prefs.FirewallSettings
 import com.example.data.prefs.ProtectionMode
 import java.nio.charset.StandardCharsets
@@ -45,7 +47,9 @@ object ConfigBackupManager {
         sb.append("    \"oemTelemetryBlockingEnabled\": ").append(s.oemTelemetryBlockingEnabled).append(",\n")
         sb.append("    \"socks5ProxyEnabled\": ").append(s.socks5ProxyEnabled).append(",\n")
         sb.append("    \"socks5Host\": ").append(quote(s.socks5Host)).append(",\n")
-        sb.append("    \"socks5Port\": ").append(s.socks5Port).append('\n')
+        sb.append("    \"socks5Port\": ").append(s.socks5Port).append(",\n")
+        sb.append("    \"dnsUpstreamMode\": ").append(quote(s.dnsUpstreamMode.name)).append(",\n")
+        sb.append("    \"customDotHostname\": ").append(quote(s.customDotHostname)).append('\n')
         sb.append("  },\n")
 
         // Custom domain rules
@@ -120,7 +124,9 @@ object ConfigBackupManager {
                 oemTelemetryBlockingEnabled = settingsObj["oemTelemetryBlockingEnabled"] as? Boolean ?: true,
                 socks5ProxyEnabled = settingsObj["socks5ProxyEnabled"] as? Boolean ?: false,
                 socks5Host = (settingsObj["socks5Host"] as? String)?.trim()?.ifEmpty { "127.0.0.1" } ?: "127.0.0.1",
-                socks5Port = ((settingsObj["socks5Port"] as? Number)?.toInt() ?: 9050).coerceIn(1, 65535)
+                socks5Port = ((settingsObj["socks5Port"] as? Number)?.toInt() ?: 9050).coerceIn(1, 65535),
+                dnsUpstreamMode = DnsUpstreamMode.fromStored(settingsObj["dnsUpstreamMode"] as? String),
+                customDotHostname = FirewallPreferences.sanitizeDotHostname(settingsObj["customDotHostname"] as? String ?: "")
             )
         } else {
             FirewallSettings()

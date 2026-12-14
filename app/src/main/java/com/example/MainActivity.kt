@@ -575,6 +575,7 @@ private fun LeakCordonAppShell(
                                 onExportCsv = viewModel::exportLogsCsv,
                                 onExportPcap = viewModel::exportLogsPcap,
                                 onUpdateSocks5Config = viewModel::updateSocks5Config,
+                                onUpdateDnsUpstreamConfig = viewModel::updateDnsUpstreamConfig,
                                 onToggleFilterList = viewModel::toggleFilterList,
                                 onAddFilterList = viewModel::addCustomFilterList,
                                 onRemoveFilterList = viewModel::removeCustomFilterList,

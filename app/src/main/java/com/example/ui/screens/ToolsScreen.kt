@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Sync
@@ -70,6 +71,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CustomDomainRuleEntity
 import com.example.data.FilterListEntity
 import com.example.data.SanitizedLinkEntity
+import com.example.data.prefs.DnsUpstreamMode
+import com.example.engine.DnsUpstreamPlan
+import com.example.engine.SystemDnsDetector
 import com.example.ui.MainUiState
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -83,6 +87,7 @@ fun ToolsScreen(
     onExportCsv: () -> Unit,
     onExportPcap: () -> Unit,
     onUpdateSocks5Config: (Boolean, String, Int) -> Unit,
+    onUpdateDnsUpstreamConfig: (DnsUpstreamMode, String) -> Unit,
     onToggleFilterList: (String, Boolean) -> Unit,
     onAddFilterList: (String, String) -> Unit,
     onRemoveFilterList: (String) -> Unit,
@@ -100,6 +105,7 @@ fun ToolsScreen(
     var selectedHistoryItem by remember { mutableStateOf<SanitizedLinkEntity?>(null) }
     var selectedCustomRule by remember { mutableStateOf<CustomDomainRuleEntity?>(null) }
     var showSocksDialog by remember { mutableStateOf(false) }
+    var showDnsUpstreamDialog by remember { mutableStateOf(false) }
     var showPrivacyGuideDialog by remember { mutableStateOf(false) }
     var showAddFilterListDialog by remember { mutableStateOf(false) }
 
@@ -161,6 +167,16 @@ fun ToolsScreen(
             initialPort = state.settings.socks5Port,
             onSave = onUpdateSocks5Config,
             onDismiss = { showSocksDialog = false }
+        )
+    }
+
+    if (showDnsUpstreamDialog) {
+        DnsUpstreamDialog(
+            currentMode = state.settings.dnsUpstreamMode,
+            currentCustomHostname = state.settings.customDotHostname,
+            systemDnsSnapshot = state.systemDnsSnapshot,
+            onSave = onUpdateDnsUpstreamConfig,
+            onDismiss = { showDnsUpstreamDialog = false }
         )
     }
 
@@ -325,13 +341,94 @@ fun ToolsScreen(
             }
         }
 
-        // 2. Utility Console Rows (SOCKS5 Proxy + Exports + Leak Guide)
+        // 2. Utility Console Rows (DNS Upstream + SOCKS5 Proxy + Exports + Leak Guide)
         item(key = "network_system_rows") {
+            val activePlan = remember(
+                state.settings.dnsUpstreamMode,
+                state.settings.customDotHostname,
+                state.systemDnsSnapshot
+            ) {
+                SystemDnsDetector.resolveUpstreamPlan(state.settings, state.systemDnsSnapshot)
+            }
+            val isEncryptedUpstream = activePlan is DnsUpstreamPlan.DoT
+            val upstreamBadge = when {
+                state.settings.socks5ProxyEnabled -> "SOCKS5"
+                isEncryptedUpstream -> "DoT 853"
+                else -> "AUTO"
+            }
+
             Column(modifier = Modifier.fillMaxWidth()) {
                 SectionMiniHeader(
                     left = "NETWORK & SYSTEM",
                     right = "TAP ROW TO CONFIGURE"
                 )
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                // DNS Upstream & System Private DNS Sync row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { showDnsUpstreamDialog = true }
+                        .padding(vertical = 8.dp)
+                        .testTag("dns_upstream_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Dns,
+                        contentDescription = null,
+                        tint = if (isEncryptedUpstream) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.secondary
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "DNS Upstream",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (state.settings.socks5ProxyEnabled) {
+                                "Bypassed via SOCKS5 (${state.settings.socks5Host}:${state.settings.socks5Port})"
+                            } else {
+                                activePlan.sourceLabel
+                            },
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isEncryptedUpstream && !state.settings.socks5ProxyEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        color = (if (isEncryptedUpstream) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary)
+                            .copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = upstreamBadge,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isEncryptedUpstream) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Configure DNS upstream",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
                 // SOCKS5 / Orbot compact row

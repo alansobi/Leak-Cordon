@@ -445,13 +445,21 @@ class RuleEngine(
     /**
      * Layer 4: Direct IPv4/IPv6 Ad-Server & Encrypted-DNS Bypass Blocker.
      * Evaluates both raw IPv4 (4 bytes) and canonical IPv6 (16 bytes) identically.
+     * When [allowedDotServerIpBytes] is supplied (from Android System Private DNS),
+     * TCP/853 specifically to those resolved Private DNS IPs is permitted so Android's
+     * Private DNS connectivity verification stays healthy without opening third-party DoT/DoH.
      */
     fun evaluateDestinationIp(
         destIpBytes: ByteArray,
         destIpString: String,
         destPort: Int = 0,
-        blockPublicDnsBypass: Boolean = true
+        blockPublicDnsBypass: Boolean = true,
+        allowedDotServerIpBytes: List<ByteArray> = emptyList()
     ): DomainVerdict? {
+        if (destPort == 853 && allowedDotServerIpBytes.any { it.contentEquals(destIpBytes) }) {
+            return null
+        }
+
         if (blockPublicDnsBypass && (destPort == 853 || isPublicDnsBypassIpBytes(destIpBytes) || destIpString in PUBLIC_DNS_BYPASS_IPS)) {
             return DomainVerdict(
                 domain = destIpString,

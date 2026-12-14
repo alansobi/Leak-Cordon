@@ -28,6 +28,19 @@ enum class ProtectionMode(val label: String) {
     }
 }
 
+enum class DnsUpstreamMode(val label: String, val shortTag: String) {
+    AUTO_SYSTEM("Auto (Sync System DNS)", "AUTO"),
+    CLOUDFLARE("Cloudflare DoT (1.1.1.1)", "1.1.1.1"),
+    QUAD9("Quad9 DoT (9.9.9.9)", "9.9.9.9"),
+    GOOGLE("Google DoT (8.8.8.8)", "8.8.8.8"),
+    CUSTOM_DOT("Custom DoT Hostname", "CUSTOM");
+
+    companion object {
+        fun fromStored(raw: String?): DnsUpstreamMode =
+            entries.firstOrNull { it.name == raw } ?: AUTO_SYSTEM
+    }
+}
+
 data class FirewallSettings(
     val vpnDesiredEnabled: Boolean = false,
     val vpnCurrentlyRunning: Boolean = false,
@@ -44,6 +57,8 @@ data class FirewallSettings(
     val socks5Host: String = "127.0.0.1",
     val socks5Port: Int = 9050,
     val protectionMode: ProtectionMode = ProtectionMode.BALANCED,
+    val dnsUpstreamMode: DnsUpstreamMode = DnsUpstreamMode.AUTO_SYSTEM,
+    val customDotHostname: String = "",
     val currentNetworkTransport: String = "WIFI",
     val packetsInspectedTotal: Long = 0L,
     val sessionBlockedCount: Long = 0L
@@ -76,6 +91,8 @@ class FirewallPreferences(private val context: Context) {
         val SOCKS5_HOST = stringPreferencesKey("socks5_host")
         val SOCKS5_PORT = intPreferencesKey("socks5_port")
         val PROTECTION_MODE = stringPreferencesKey("protection_mode")
+        val DNS_UPSTREAM_MODE = stringPreferencesKey("dns_upstream_mode")
+        val CUSTOM_DOT_HOSTNAME = stringPreferencesKey("custom_dot_hostname")
         val CURRENT_NETWORK_TRANSPORT = stringPreferencesKey("current_network_transport")
         val PACKETS_INSPECTED_TOTAL = longPreferencesKey("packets_inspected_total")
         val SESSION_BLOCKED_COUNT = longPreferencesKey("session_blocked_count")
@@ -98,6 +115,8 @@ class FirewallPreferences(private val context: Context) {
             socks5Host = prefs[Keys.SOCKS5_HOST]?.takeIf { it.isNotBlank() } ?: "127.0.0.1",
             socks5Port = (prefs[Keys.SOCKS5_PORT] ?: 9050).coerceIn(1, 65535),
             protectionMode = ProtectionMode.fromStored(prefs[Keys.PROTECTION_MODE]),
+            dnsUpstreamMode = DnsUpstreamMode.fromStored(prefs[Keys.DNS_UPSTREAM_MODE]),
+            customDotHostname = prefs[Keys.CUSTOM_DOT_HOSTNAME]?.trim().orEmpty(),
             currentNetworkTransport = prefs[Keys.CURRENT_NETWORK_TRANSPORT] ?: "WIFI",
             packetsInspectedTotal = prefs[Keys.PACKETS_INSPECTED_TOTAL] ?: 0L,
             sessionBlockedCount = prefs[Keys.SESSION_BLOCKED_COUNT] ?: 0L
@@ -168,6 +187,14 @@ class FirewallPreferences(private val context: Context) {
         context.firewallDataStore.edit { it[Keys.PROTECTION_MODE] = mode.name }
     }
 
+    suspend fun setDnsUpstreamConfig(mode: DnsUpstreamMode, customHostname: String) {
+        val cleanHost = sanitizeDotHostname(customHostname)
+        context.firewallDataStore.edit {
+            it[Keys.DNS_UPSTREAM_MODE] = mode.name
+            it[Keys.CUSTOM_DOT_HOSTNAME] = cleanHost
+        }
+    }
+
     suspend fun setCurrentNetworkTransport(transport: String) {
         context.firewallDataStore.edit { it[Keys.CURRENT_NETWORK_TRANSPORT] = transport }
     }
@@ -175,6 +202,7 @@ class FirewallPreferences(private val context: Context) {
     suspend fun applyBackupSettings(settings: FirewallSettings) {
         val cleanHost = settings.socks5Host.trim().ifEmpty { "127.0.0.1" }
         val cleanPort = settings.socks5Port.coerceIn(1, 65535)
+        val cleanDotHost = sanitizeDotHostname(settings.customDotHostname)
         context.firewallDataStore.edit { prefs ->
             prefs[Keys.BANKING_AUTO_BYPASS] = settings.bankingAutoBypass
             prefs[Keys.STRICT_TRACKER_BLOCKING] = settings.strictTrackerBlocking
@@ -187,6 +215,21 @@ class FirewallPreferences(private val context: Context) {
             prefs[Keys.SOCKS5_HOST] = cleanHost
             prefs[Keys.SOCKS5_PORT] = cleanPort
             prefs[Keys.PROTECTION_MODE] = settings.protectionMode.name
+            prefs[Keys.DNS_UPSTREAM_MODE] = settings.dnsUpstreamMode.name
+            prefs[Keys.CUSTOM_DOT_HOSTNAME] = cleanDotHost
+        }
+    }
+
+    companion object {
+        fun sanitizeDotHostname(raw: String): String {
+            return raw.trim()
+                .removePrefix("tls://")
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .substringBefore('/')
+                .substringBefore(':')
+                .trimEnd('.')
+                .lowercase()
         }
     }
 

@@ -58,10 +58,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import com.example.data.AppRuleEntity
 import com.example.data.BlockReason
 import com.example.data.TrafficLogEntity
+import com.example.data.prefs.DnsUpstreamMode
+import com.example.data.prefs.FirewallPreferences
 import com.example.engine.DomainVerdict
+import com.example.engine.SystemDnsSnapshot
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -889,4 +895,174 @@ fun AddFilterListDialog(
         }
     )
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DnsUpstreamDialog(
+    currentMode: DnsUpstreamMode,
+    currentCustomHostname: String,
+    systemDnsSnapshot: SystemDnsSnapshot,
+    onSave: (DnsUpstreamMode, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedMode by remember(currentMode) { mutableStateOf(currentMode) }
+    var customHostInput by remember(currentCustomHostname) { mutableStateOf(currentCustomHostname) }
+    val sanitizedCustomHost = FirewallPreferences.sanitizeDotHostname(customHostInput)
+    val isSaveEnabled = selectedMode != DnsUpstreamMode.CUSTOM_DOT ||
+        (sanitizedCustomHost.isNotEmpty() && '.' in sanitizedCustomHost)
+
+    val detectedBanner = when {
+        !systemDnsSnapshot.privateDnsServerName.isNullOrBlank() ->
+            "System Private DNS: ${systemDnsSnapshot.privateDnsServerName} (DoT:853)"
+        systemDnsSnapshot.systemDnsServers.isNotEmpty() ->
+            "System Network DNS: ${systemDnsSnapshot.systemDnsServers.take(2).joinToString(", ")}"
+        else ->
+            "System Network DNS: Detecting active interface..."
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text("DNS Upstream Resolver", style = MaterialTheme.typography.titleMedium)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = detectedBanner,
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+
+                Text(
+                    text = "Local blocklists & CNAME filters always run first. Allowed queries forward through protected sockets.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                DnsUpstreamMode.entries.forEach { mode ->
+                    val isSelected = selectedMode == mode
+                    val subtitle = when (mode) {
+                        DnsUpstreamMode.AUTO_SYSTEM -> systemDnsSnapshot.privateDnsServerName?.let {
+                            "Syncs with Private DNS ($it)"
+                        } ?: "Syncs with Wi-Fi / Mobile DNS"
+                        DnsUpstreamMode.CLOUDFLARE -> "one.one.one.one · TLS port 853"
+                        DnsUpstreamMode.QUAD9 -> "dns.quad9.net · TLS port 853"
+                        DnsUpstreamMode.GOOGLE -> "dns.google · TLS port 853"
+                        DnsUpstreamMode.CUSTOM_DOT -> "Any RFC 7858 DNS-over-TLS host"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .background(
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                                else Color.Transparent
+                            )
+                            .clickable { selectedMode = mode }
+                            .minimumInteractiveComponentSize()
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .testTag("dns_upstream_option_${mode.name}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = { selectedMode = mode },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = MaterialTheme.colorScheme.primary,
+                                unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = subtitle,
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (selectedMode == DnsUpstreamMode.CUSTOM_DOT) {
+                    OutlinedTextField(
+                        value = customHostInput,
+                        onValueChange = { customHostInput = it },
+                        singleLine = true,
+                        label = { Text("Custom DoT Hostname") },
+                        placeholder = { Text("dns.nextdns.io") },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dns_custom_dot_input")
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("dns.nextdns.io", "dns.adguard-dns.com", "security.cloudflare-dns.com").forEach { preset ->
+                            Surface(
+                                onClick = { customHostInput = preset },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                Text(
+                                    text = preset,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(selectedMode, sanitizedCustomHost)
+                    onDismiss()
+                },
+                enabled = isSaveEnabled,
+                modifier = Modifier.testTag("dns_upstream_save_button")
+            ) {
+                Text("Apply Upstream")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 

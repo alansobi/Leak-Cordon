@@ -15,6 +15,8 @@ import com.example.data.ExportedFileInfo
 import com.example.data.FilterListEntity
 import com.example.data.SanitizedLinkEntity
 import com.example.data.TrafficLogEntity
+import com.example.FirewallApplication
+import com.example.data.prefs.DnsUpstreamMode
 import com.example.data.prefs.FirewallSettings
 import com.example.data.repository.LeakCordonRepository
 import com.example.engine.BankingBypassManager
@@ -23,6 +25,7 @@ import com.example.engine.LocalRuleBundle
 import com.example.engine.SanitizeResult
 import com.example.engine.ScreenGuardDetector
 import com.example.engine.ScreenGuardStatus
+import com.example.engine.SystemDnsSnapshot
 import com.example.ui.util.AppIconCache
 import com.example.vpn.LocalFirewallVpnService
 import com.example.worker.FilterListSyncWorker
@@ -100,7 +103,8 @@ data class MainUiState(
     val isScanningApps: Boolean = false,
     val filterLists: List<FilterListEntity> = emptyList(),
     val compiledRemoteDomainCount: Int = 0,
-    val isSyncingFilterLists: Boolean = false
+    val isSyncingFilterLists: Boolean = false,
+    val systemDnsSnapshot: SystemDnsSnapshot = SystemDnsSnapshot()
 )
 
 private data class FilterAndResults(
@@ -111,7 +115,8 @@ private data class FilterAndResults(
     val lastSanitize: SanitizeResult?,
     val exportOutcome: ExportOutcome?,
     val isScanning: Boolean,
-    val screenGuard: ScreenGuardStatus
+    val screenGuard: ScreenGuardStatus,
+    val systemDns: SystemDnsSnapshot
 )
 
 private data class CounterBundle(
@@ -132,6 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = LeakCordonRepository(application.applicationContext)
     private val loadedRuleBundle = MutableStateFlow(LocalRuleBundle())
     private val screenGuardDetector = ScreenGuardDetector(application.applicationContext)
+    private val systemDnsDetector = FirewallApplication.getSystemDnsDetector(application.applicationContext)
 
     private val _isStartupReady = MutableStateFlow(false)
     val isStartupReady: StateFlow<Boolean> = _isStartupReady.asStateFlow()
@@ -154,7 +160,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastSanitizeResult,
         exportOutcome,
         isScanningApps,
-        screenGuardDetector.status
+        screenGuardDetector.status,
+        systemDnsDetector.snapshot
     ) { values ->
         FilterAndResults(
             searchQuery = values[0] as String,
@@ -164,7 +171,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastSanitize = values[4] as SanitizeResult?,
             exportOutcome = values[5] as ExportOutcome?,
             isScanning = values[6] as Boolean,
-            screenGuard = values[7] as ScreenGuardStatus
+            screenGuard = values[7] as ScreenGuardStatus,
+            systemDns = values[8] as SystemDnsSnapshot
         )
     }
 
@@ -278,7 +286,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isScanningApps = filters.isScanning,
             filterLists = remote.lists,
             compiledRemoteDomainCount = remote.compiledCount,
-            isSyncingFilterLists = remote.isSyncing
+            isSyncingFilterLists = remote.isSyncing,
+            systemDnsSnapshot = filters.systemDns
         )
     }
         .flowOn(Dispatchers.Default)
@@ -291,6 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         screenGuardDetector.startMonitoring()
+        systemDnsDetector.startMonitoring()
         val warmUpJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching { repository.ensureFilterListsSeeded() }
             runCatching { repository.getLocalRuleBundle() }.onSuccess { bundle ->
@@ -341,6 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         screenGuardDetector.stopMonitoring()
+        systemDnsDetector.stopMonitoring()
         super.onCleared()
     }
 
@@ -487,6 +498,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.preferences.setSocks5ProxyConfig(enabled, host, port)
             reloadVpnIfRunning()
+        }
+    }
+
+    fun updateDnsUpstreamConfig(mode: DnsUpstreamMode, customHostname: String) {
+        viewModelScope.launch {
+            repository.preferences.setDnsUpstreamConfig(mode, customHostname)
+            if (mode == DnsUpstreamMode.CUSTOM_DOT && customHostname.isNotBlank()) {
+                launch(Dispatchers.IO) {
+                    systemDnsDetector.resolveDotTargetIps(customHostname)
+                }
+            }
         }
     }
 

@@ -8,12 +8,15 @@ import com.example.data.FilterListEntity
 import com.example.data.LeakCordonBackupConfig
 import com.example.data.TrafficLogEntity
 import com.example.data.TrafficLogExporter
+import com.example.data.prefs.DnsUpstreamMode
 import com.example.data.prefs.FirewallSettings
 import com.example.data.prefs.ProtectionMode
 import com.example.engine.AssetRuleLoader
 import com.example.engine.BankingBypassManager
 import com.example.engine.CidrRange
+import com.example.engine.DnsOverTlsForwarder
 import com.example.engine.DnsPacketParser
+import com.example.engine.DnsUpstreamPlan
 import com.example.engine.FilterListParser
 import com.example.engine.IpPacketHeader
 import com.example.engine.LinkSanitizerEngine
@@ -22,6 +25,8 @@ import com.example.engine.MappedDomainStore
 import com.example.engine.RuleEngine
 import com.example.engine.Socks5WireCodec
 import com.example.engine.StunPacketDetector
+import com.example.engine.SystemDnsDetector
+import com.example.engine.SystemDnsSnapshot
 import com.example.engine.TlsSniInspector
 import com.example.engine.TunSubnetConfig
 import org.junit.Assert.assertEquals
@@ -987,7 +992,9 @@ class LeakCordonEnginesTest {
                 oemTelemetryBlockingEnabled = false,
                 socks5ProxyEnabled = true,
                 socks5Host = "127.0.0.1",
-                socks5Port = 9150
+                socks5Port = 9150,
+                dnsUpstreamMode = DnsUpstreamMode.CUSTOM_DOT,
+                customDotHostname = "dns.nextdns.io"
             ),
             customDomainRules = listOf(
                 CustomDomainRuleEntity("*.metrics.example.com", "BLOCK", "Custom", 1000L),
@@ -1020,6 +1027,8 @@ class LeakCordonEnginesTest {
         assertFalse(parsed.settings.oemTelemetryBlockingEnabled)
         assertTrue(parsed.settings.socks5ProxyEnabled)
         assertEquals(9150, parsed.settings.socks5Port)
+        assertEquals(DnsUpstreamMode.CUSTOM_DOT, parsed.settings.dnsUpstreamMode)
+        assertEquals("dns.nextdns.io", parsed.settings.customDotHostname)
         assertEquals(2, parsed.customDomainRules.size)
         assertEquals("*.metrics.example.com", parsed.customDomainRules[0].domain)
         assertEquals("ALLOW", parsed.customDomainRules[1].ruleType)
@@ -1029,5 +1038,122 @@ class LeakCordonEnginesTest {
         assertEquals("Chat \"App\"", parsed.appRules[0].appName)
         assertFalse(parsed.appRules[0].allowMobileData)
         assertTrue(parsed.appRules[0].blockWhenScreenOff)
+    }
+
+    @Test
+    fun `private dns integration allows authorized port 853 while blocking unauthorized dot and doh`() {
+        val engine = RuleEngine(LocalRuleBundle())
+        val authorizedGoogleDnsIps = listOf(
+            InetAddress.getByName("8.8.8.8").address,
+            InetAddress.getByName("2001:4860:4860::8888").address
+        )
+
+        // Android OS Private DNS probe to dns.google:853 (IPv4 & IPv6) must be allowed
+        assertNull(
+            engine.evaluateDestinationIp(
+                destIpBytes = InetAddress.getByName("8.8.8.8").address,
+                destIpString = "8.8.8.8",
+                destPort = 853,
+                blockPublicDnsBypass = true,
+                allowedDotServerIpBytes = authorizedGoogleDnsIps
+            )
+        )
+        assertNull(
+            engine.evaluateDestinationIp(
+                destIpBytes = InetAddress.getByName("2001:4860:4860::8888").address,
+                destIpString = "2001:4860:4860::8888",
+                destPort = 853,
+                blockPublicDnsBypass = true,
+                allowedDotServerIpBytes = authorizedGoogleDnsIps
+            )
+        )
+
+        // Direct DoH (port 443) to 8.8.8.8 is still blocked!
+        val dohAttempt = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("8.8.8.8").address,
+            destIpString = "8.8.8.8",
+            destPort = 443,
+            blockPublicDnsBypass = true,
+            allowedDotServerIpBytes = authorizedGoogleDnsIps
+        )
+        assertNotNull(dohAttempt)
+        assertEquals(BlockReason.DOH_LEAK, dohAttempt!!.blockReason)
+
+        // Unauthorized third-party DoT server (1.1.1.1:853) is still blocked when system Private DNS is dns.google
+        val thirdPartyDot = engine.evaluateDestinationIp(
+            destIpBytes = InetAddress.getByName("1.1.1.1").address,
+            destIpString = "1.1.1.1",
+            destPort = 853,
+            blockPublicDnsBypass = true,
+            allowedDotServerIpBytes = authorizedGoogleDnsIps
+        )
+        assertNotNull(thirdPartyDot)
+        assertEquals(BlockReason.DOH_LEAK, thirdPartyDot!!.blockReason)
+    }
+
+    @Test
+    fun `system dns upstream planner and rfc 7858 dot framing work accurately`() {
+        val sysPrivateSnap = SystemDnsSnapshot(
+            isPrivateDnsActive = true,
+            privateDnsServerName = "dns.google",
+            systemDnsServers = listOf("192.168.1.1"),
+            resolvedPrivateDnsIps = listOf("8.8.8.8", "2001:4860:4860::8888")
+        )
+        val autoPrivatePlan = SystemDnsDetector.resolveUpstreamPlan(
+            settings = FirewallSettings(dnsUpstreamMode = DnsUpstreamMode.AUTO_SYSTEM),
+            systemSnapshot = sysPrivateSnap
+        )
+        assertTrue(autoPrivatePlan is DnsUpstreamPlan.DoT)
+        autoPrivatePlan as DnsUpstreamPlan.DoT
+        assertEquals("dns.google", autoPrivatePlan.sniHostname)
+        assertTrue("8.8.8.8" in autoPrivatePlan.candidateIps)
+        assertEquals(listOf("192.168.1.1"), autoPrivatePlan.fallbackPlainDnsIps)
+
+        // Plain ISP DNS fallback when Private DNS hostname is absent
+        val plainSnap = SystemDnsSnapshot(
+            isPrivateDnsActive = false,
+            privateDnsServerName = null,
+            systemDnsServers = listOf("192.168.1.1", "fe80::1")
+        )
+        val autoPlainPlan = SystemDnsDetector.resolveUpstreamPlan(
+            settings = FirewallSettings(dnsUpstreamMode = DnsUpstreamMode.AUTO_SYSTEM),
+            systemSnapshot = plainSnap
+        )
+        assertTrue(autoPlainPlan is DnsUpstreamPlan.PlainUdp)
+        assertEquals(listOf("192.168.1.1", "fe80::1"), (autoPlainPlan as DnsUpstreamPlan.PlainUdp).servers)
+
+        // Cloudflare / Quad9 / Custom DoT sanitization
+        val cfPlan = SystemDnsDetector.resolveUpstreamPlan(
+            settings = FirewallSettings(dnsUpstreamMode = DnsUpstreamMode.CLOUDFLARE),
+            systemSnapshot = plainSnap
+        ) as DnsUpstreamPlan.DoT
+        assertEquals("one.one.one.one", cfPlan.sniHostname)
+        assertTrue("1.1.1.1" in cfPlan.candidateIps)
+
+        val customPlan = SystemDnsDetector.resolveUpstreamPlan(
+            settings = FirewallSettings(
+                dnsUpstreamMode = DnsUpstreamMode.CUSTOM_DOT,
+                customDotHostname = "tls://abc123.dns.nextdns.io:853/"
+            ),
+            systemSnapshot = plainSnap
+        ) as DnsUpstreamPlan.DoT
+        assertEquals("abc123.dns.nextdns.io", customPlan.sniHostname)
+        assertTrue("45.90.28.0" in customPlan.candidateIps)
+
+        // Verify RFC 7858 2-byte big-endian DoT framing + IP preference ordering
+        val rawQuery = DnsPacketParser.buildTestIpv4UdpDnsQuery("example.com").let { it.copyOfRange(28, it.size) }
+        val framed = DnsOverTlsForwarder.encodeLengthPrefixedQuery(rawQuery)
+        assertEquals(rawQuery.size + 2, framed.size)
+        val encodedLen = ((framed[0].toInt() and 0xFF) shl 8) or (framed[1].toInt() and 0xFF)
+        assertEquals(rawQuery.size, encodedLen)
+
+        val decoded = DnsOverTlsForwarder.readLengthPrefixedResponse(ByteArrayInputStream(framed))
+        assertNotNull(decoded)
+        assertTrue(decoded!!.contentEquals(rawQuery))
+
+        val v6First = DnsOverTlsForwarder.orderCandidateIps(listOf("1.1.1.1", "2606:4700:4700::1111"), preferIpv6 = true)
+        assertEquals(listOf("2606:4700:4700::1111", "1.1.1.1"), v6First)
+        val v4First = DnsOverTlsForwarder.orderCandidateIps(listOf("2606:4700:4700::1111", "1.1.1.1"), preferIpv6 = false)
+        assertEquals(listOf("1.1.1.1", "2606:4700:4700::1111"), v4First)
     }
 }

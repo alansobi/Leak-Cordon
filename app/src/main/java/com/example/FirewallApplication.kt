@@ -33,6 +33,17 @@ class FirewallApplication : Application() {
         @Volatile
         private var cachedMappedDomainStore: MappedDomainStore? = null
 
+        @Volatile
+        private var cachedSystemDnsDetector: com.example.engine.SystemDnsDetector? = null
+
+        fun getSystemDnsDetector(context: Context): com.example.engine.SystemDnsDetector {
+            cachedSystemDnsDetector?.let { return it }
+            return synchronized(this) {
+                cachedSystemDnsDetector ?: com.example.engine.SystemDnsDetector(context.applicationContext)
+                    .also { cachedSystemDnsDetector = it }
+            }
+        }
+
         fun getMappedDomainStore(context: Context): MappedDomainStore {
             cachedMappedDomainStore?.let { return it }
             return synchronized(this) {
