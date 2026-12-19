@@ -954,6 +954,7 @@ private fun ShieldHeroSection(
                 ) {
                     Button(
                         onClick = { onToggleVpn(!isActive) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isActive) {
                                 MaterialTheme.colorScheme.surfaceContainerHigh
@@ -968,26 +969,28 @@ private fun ShieldHeroSection(
                         ),
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
-                            .weight(1.25f)
+                            .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("vpn_primary_toggle_button")
                     ) {
                         Icon(
                             imageVector = if (isActive) Icons.Rounded.PowerSettingsNew else Icons.Rounded.VerifiedUser,
                             contentDescription = null,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (isActive) "Pause" else "Activate",
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     FilledTonalButton(
                         onClick = onTogglePaymentSafeMode,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         shape = MaterialTheme.shapes.small,
                         colors = ButtonDefaults.filledTonalButtonColors(
                             containerColor = if (paymentSafeMode) {
@@ -1005,14 +1008,15 @@ private fun ShieldHeroSection(
                         Icon(
                             imageVector = Icons.Rounded.Payments,
                             contentDescription = null,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (paymentSafeMode) "End Safe" else "3m Pay",
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
-                            softWrap = false
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

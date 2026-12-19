@@ -149,8 +149,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val lastSanitizeResult = MutableStateFlow<SanitizeResult?>(null)
     private val exportOutcome = MutableStateFlow<ExportOutcome?>(null)
     private val isScanningApps = MutableStateFlow(false)
-    private val compiledRemoteDomainCount = MutableStateFlow(0)
     private val isSyncingFilterLists = MutableStateFlow(false)
+    private var activeManualSyncJob: kotlinx.coroutines.Job? = null
 
     private val filterFlow = combine(
         appSearchQuery,
@@ -197,7 +197,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val remoteListsFlow = combine(
         repository.filterListsFlow,
-        compiledRemoteDomainCount,
+        repository.compiledRemoteDomainCountFlow,
         isSyncingFilterLists
     ) { lists, compiledCount, syncing ->
         RemoteFilterBundle(lists, compiledCount, syncing)
@@ -306,7 +306,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { repository.getLocalRuleBundle() }.onSuccess { bundle ->
                 loadedRuleBundle.value = bundle
             }
-            compiledRemoteDomainCount.value = runCatching { repository.getCompiledRemoteDomainCount() }.getOrDefault(0)
             val existingApps = runCatching { repository.getAllAppRulesOnce() }.getOrDefault(emptyList())
             if (existingApps.isNotEmpty()) {
                 AppIconCache.prewarm(getApplication(), existingApps.map { it.packageName })
@@ -323,18 +322,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 WorkManager.getInstance(application)
                     .getWorkInfosForUniqueWorkFlow(FilterListSyncWorker.ONE_TIME_WORK_NAME)
                     .collect { infos ->
-                        val active = infos.any {
-                            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
+                        val isRunning = infos.any { it.state == WorkInfo.State.RUNNING }
+                        if (isRunning) {
+                            isSyncingFilterLists.value = true
+                        } else if (activeManualSyncJob?.isActive != true) {
+                            isSyncingFilterLists.value = false
                         }
-                        val wasSyncing = isSyncingFilterLists.value
-                        isSyncingFilterLists.value = active
-                        if (!active && (wasSyncing || infos.any { it.state.isFinished })) {
-                            compiledRemoteDomainCount.value = repository.getCompiledRemoteDomainCount()
+                        if (!isRunning && infos.any { it.state.isFinished }) {
                             runCatching { repository.getLocalRuleBundle() }.onSuccess { bundle ->
                                 loadedRuleBundle.value = bundle
                             }
                         }
                     }
+            }.onFailure {
+                isSyncingFilterLists.value = false
             }
         }
         refreshInstalledApps()
@@ -463,21 +464,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleStrictBlocking(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setStrictTrackerBlocking(enabled)
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
     fun toggleScreenOffLockdown(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setScreenOffLockdownEnabled(enabled)
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
     fun toggleBlockDoHBypass(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setBlockDoHBypassEnabled(enabled)
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
@@ -490,7 +491,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 stunBlock = enabled && !safeActive,
                 clearConntrack = false
             )
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
@@ -532,7 +533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 com.example.FirewallApplication.setOemTelemetryEnabled(getApplication(), true)
                 repository.preferences.setOemTelemetryBlockingEnabled(true)
             }
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
@@ -558,14 +559,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addCustomDomainRule(domain: String, ruleType: String) {
         viewModelScope.launch {
             repository.addCustomDomainRule(domain, ruleType)
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
     fun removeCustomDomainRule(domain: String) {
         viewModelScope.launch {
             repository.removeCustomDomainRule(domain)
-            reloadVpnIfRunning()
+            LocalFirewallVpnService.hotReloadRulesIfActive()
         }
     }
 
@@ -632,7 +633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = repository.addCustomFilterList(name, url)
             res.onSuccess {
-                FilterListSyncWorker.triggerSyncNow(getApplication())
+                syncFilterListsNow()
             }.onFailure { err ->
                 exportOutcome.value = ExportOutcome(
                     message = err.message ?: "Invalid filter list URL"
@@ -648,7 +649,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncFilterListsNow() {
-        FilterListSyncWorker.triggerSyncNow(getApplication())
+        activeManualSyncJob?.cancel()
+        activeManualSyncJob = viewModelScope.launch {
+            isSyncingFilterLists.value = true
+            try {
+                val workId = FilterListSyncWorker.triggerSyncNow(getApplication())
+                val wm = WorkManager.getInstance(getApplication())
+                wm.getWorkInfoByIdFlow(workId).collect { info ->
+                    if (info == null) return@collect
+                    if (info.state.isFinished || info.state == WorkInfo.State.BLOCKED) {
+                        if (info.state == WorkInfo.State.FAILED) {
+                            exportOutcome.value = ExportOutcome(
+                                message = "Filter list sync failed — check connection or list URLs"
+                            )
+                        }
+                        throw kotlinx.coroutines.CancellationException("Sync finished")
+                    }
+                    if (info.state == WorkInfo.State.ENQUEUED && info.runAttemptCount > 0) {
+                        throw kotlinx.coroutines.CancellationException("Sync entering retry backoff")
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                exportOutcome.value = ExportOutcome(
+                    message = "Filter list sync error: ${err.message ?: "unknown error"}"
+                )
+            } finally {
+                isSyncingFilterLists.value = false
+            }
+        }
     }
 
     fun exportConfigJson(destinationUri: Uri) {
@@ -665,7 +695,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = repository.importConfigJson(sourceUri)
             res.onSuccess { msg ->
-                compiledRemoteDomainCount.value = repository.getCompiledRemoteDomainCount()
                 exportOutcome.value = ExportOutcome(message = msg)
                 reloadVpnIfRunning()
             }.onFailure { err ->

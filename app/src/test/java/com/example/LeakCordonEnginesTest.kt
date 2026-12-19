@@ -1156,4 +1156,55 @@ class LeakCordonEnginesTest {
         val v4First = DnsOverTlsForwarder.orderCandidateIps(listOf("2606:4700:4700::1111", "1.1.1.1"), preferIpv6 = false)
         assertEquals(listOf("1.1.1.1", "2606:4700:4700::1111"), v4First)
     }
+
+    @Test
+    fun `hagezi fallback urls, clean user-agent, adguard family bootstrap, and live compiled count flow work`() {
+        val hagezi = FilterListEntity.defaultBuiltIns().first { it.id == FilterListEntity.HAGEZI_PRO_ID }
+        assertEquals(
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.txt",
+            hagezi.url
+        )
+        assertEquals(
+            listOf(
+                "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.txt",
+                "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/pro.txt"
+            ),
+            FilterListEntity.candidateUrlsFor(hagezi)
+        )
+
+        val legacyHagezi = hagezi.copy(url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/hosts/pro.txt")
+        assertTrue(FilterListEntity.isLegacyHageziUrl(legacyHagezi.url))
+        assertEquals(
+            listOf(FilterListEntity.HAGEZI_PRIMARY_URL, FilterListEntity.HAGEZI_FALLBACK_URL),
+            FilterListEntity.candidateUrlsFor(legacyHagezi)
+        )
+
+        val custom = FilterListEntity("custom_1", "Custom", "https://example.org/list.txt", isEnabled = true)
+        assertFalse(FilterListEntity.isLegacyHageziUrl(custom.url))
+        assertEquals(listOf("https://example.org/list.txt"), FilterListEntity.candidateUrlsFor(custom))
+
+        assertEquals("LeakCordon/1.0 (Android)", com.example.worker.FilterListSyncWorker.USER_AGENT)
+
+        val adguardFamilyIps = SystemDnsDetector.bootstrapIpsForHostname("dns-family.adguard.com")
+        assertTrue("94.140.14.15" in adguardFamilyIps)
+        assertTrue("2a10:50c0::bad1:ff" in adguardFamilyIps)
+
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "lc_flow_${System.nanoTime()}")
+        try {
+            val feed = File(tempDir, "list.domains").apply {
+                parentFile.mkdirs()
+                writeText("a.tracker.example\nb.tracker.example\na.tracker.example\n")
+            }
+            MappedDomainStore(tempDir).use { store ->
+                assertEquals(0, store.compiledCountFlow.value)
+                val compiled = store.compileFromFiles(listOf(feed))
+                assertEquals(2, compiled)
+                assertEquals(2, store.compiledCountFlow.value)
+                store.close()
+                assertEquals(0, store.compiledCountFlow.value)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

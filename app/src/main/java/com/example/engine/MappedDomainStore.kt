@@ -1,5 +1,8 @@
 package com.example.engine
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -40,6 +43,10 @@ class MappedDomainStore(
     )
 
     private val lock = Any()
+    private val compileLock = Any()
+
+    private val _compiledCountFlow = MutableStateFlow(0)
+    val compiledCountFlow: StateFlow<Int> = _compiledCountFlow.asStateFlow()
 
     @Volatile
     private var snapshot = Snapshot(null, 0, null)
@@ -74,6 +81,7 @@ class MappedDomainStore(
             val oldChannel = snapshot.channel
             if (!file.isFile || file.length() < HEADER_SIZE + 4L) {
                 snapshot = Snapshot(null, 0, null)
+                _compiledCountFlow.value = 0
                 runCatching { oldChannel?.close() }
                 return
             }
@@ -89,11 +97,14 @@ class MappedDomainStore(
                 if (magic != MAGIC || version != VERSION || count < 0 || channel.size() < minValidSize) {
                     channel.close()
                     snapshot = Snapshot(null, 0, null)
+                    _compiledCountFlow.value = 0
                 } else {
                     snapshot = Snapshot(mapped, count, channel)
+                    _compiledCountFlow.value = count
                 }
             }.onFailure {
                 snapshot = Snapshot(null, 0, null)
+                _compiledCountFlow.value = 0
             }
             runCatching { oldChannel?.close() }
         }
@@ -178,7 +189,7 @@ class MappedDomainStore(
      * External k-way chunked merge-sort compiler that deduplicates & sorts 200,000+ domains
      * across multiple downloaded filter lists while bounding heap memory (< ~8 MB peak).
      */
-    fun compileFromFiles(sourceFiles: List<File>): Int {
+    fun compileFromFiles(sourceFiles: List<File>): Int = synchronized(compileLock) {
         if (!storeDir.exists()) storeDir.mkdirs()
         val workDir = File(storeDir, "compile_tmp_${System.nanoTime()}")
         workDir.mkdirs()
@@ -301,7 +312,7 @@ class MappedDomainStore(
                 }
             }
             reload()
-            return uniqueCount
+            return@synchronized uniqueCount
         } finally {
             workDir.deleteRecursively()
         }
@@ -311,6 +322,7 @@ class MappedDomainStore(
         synchronized(lock) {
             val oldChannel = snapshot.channel
             snapshot = Snapshot(null, 0, null)
+            _compiledCountFlow.value = 0
             runCatching { oldChannel?.close() }
         }
     }

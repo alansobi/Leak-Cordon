@@ -189,6 +189,9 @@ interface FirewallDao {
     @Query("UPDATE filter_lists SET isEnabled = :enabled WHERE id = :id")
     suspend fun updateFilterListEnabled(id: String, enabled: Boolean)
 
+    @Query("UPDATE filter_lists SET url = :url WHERE id = :id")
+    suspend fun updateFilterListUrl(id: String, url: String)
+
     @Query(
         "UPDATE filter_lists SET ruleCount = :ruleCount, lastSyncedAt = :lastSyncedAt, lastStatus = :lastStatus WHERE id = :id"
     )

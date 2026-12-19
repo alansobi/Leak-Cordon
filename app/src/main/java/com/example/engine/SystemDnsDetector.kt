@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -83,7 +84,7 @@ class SystemDnsDetector(context: Context) {
 
     private val physicalCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            refreshNow()
+            refreshForNetworkImmediately(network, connectivityManager?.getLinkProperties(network))
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -91,7 +92,7 @@ class SystemDnsDetector(context: Context) {
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            refreshNow()
+            refreshForNetworkImmediately(network, linkProperties)
         }
 
         override fun onLost(network: Network) {
@@ -196,21 +197,136 @@ class SystemDnsDetector(context: Context) {
         if (privateDnsHost != null) {
             val net = candidate.network
             scope.launch {
-                val resolved = resolveHostnameOffTunnel(privateDnsHost, net, dnsList)
-                if (resolved.isNotEmpty()) {
-                    val merged = (resolved + bootstrapIpsForHostname(privateDnsHost)).distinct()
-                    hostnameIpCache[privateDnsHost] = merged
-                    val latest = _snapshot.value
-                    if (latest.privateDnsServerName == privateDnsHost && latest.resolvedPrivateDnsIps != merged) {
-                        _snapshot.value = latest.copy(
-                            resolvedPrivateDnsIps = merged,
-                            updatedAtMs = System.currentTimeMillis()
-                        )
-                    }
-                }
+                resolveAndPublish(privateDnsHost, net, dnsList)
             }
         }
         return updated
+    }
+
+    /**
+     * Synchronously detects the active non-VPN network's Private DNS hostname and resolves all
+     * IPv4/IPv6 addresses via [Network.getAllByName] before returning, eliminating transient
+     * "Failed to connect to the private DNS server" popups when establishing the VPN tunnel.
+     */
+    suspend fun resolveAndCachePrivateDnsNow(
+        excludedVirtualIps: Set<String> = emptySet()
+    ): SystemDnsSnapshot = withContext(Dispatchers.IO) {
+        val cm = connectivityManager ?: return@withContext _snapshot.value
+        val candidate = findBestPhysicalNetwork(cm)
+        activePhysicalNetwork = candidate?.network
+
+        if (candidate == null) {
+            val emptySnap = SystemDnsSnapshot(
+                isPrivateDnsActive = false,
+                privateDnsServerName = null,
+                systemDnsServers = emptyList(),
+                resolvedPrivateDnsIps = emptyList(),
+                networkTransportLabel = "OFFLINE",
+                updatedAtMs = System.currentTimeMillis()
+            )
+            _snapshot.value = emptySnap
+            return@withContext emptySnap
+        }
+
+        val props = candidate.linkProperties
+        val dnsList = extractFilteredDnsServers(props, excludedVirtualIps)
+        val (privateDnsActive, privateDnsHost) = extractPrivateDnsInfo(props)
+
+        val resolvedIps = if (privateDnsHost != null) {
+            val fresh = resolveHostnameOffTunnel(privateDnsHost, candidate.network, dnsList)
+            val cached = hostnameIpCache[privateDnsHost].orEmpty()
+            val merged = (fresh + cached + bootstrapIpsForHostname(privateDnsHost)).distinct()
+            if (merged.isNotEmpty()) {
+                hostnameIpCache[privateDnsHost] = merged
+            }
+            merged
+        } else {
+            emptyList()
+        }
+
+        val updated = SystemDnsSnapshot(
+            isPrivateDnsActive = privateDnsActive,
+            privateDnsServerName = privateDnsHost,
+            systemDnsServers = dnsList,
+            resolvedPrivateDnsIps = resolvedIps,
+            networkTransportLabel = candidate.transportLabel,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _snapshot.value = updated
+        updated
+    }
+
+    private fun refreshForNetworkImmediately(network: Network, linkProperties: LinkProperties?) {
+        val cm = connectivityManager ?: return
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+        if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            refreshNow()
+            return
+        }
+        val props = linkProperties ?: runCatching { cm.getLinkProperties(network) }.getOrNull() ?: return
+        val dnsList = extractFilteredDnsServers(props, emptySet())
+        val (privateDnsActive, privateDnsHost) = extractPrivateDnsInfo(props)
+        val transportLabel = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "MOBILE"
+            else -> "OTHER"
+        }
+        activePhysicalNetwork = network
+
+        val immediateIps = if (privateDnsHost != null) {
+            ((hostnameIpCache[privateDnsHost].orEmpty()) + bootstrapIpsForHostname(privateDnsHost)).distinct()
+        } else {
+            emptyList()
+        }
+        _snapshot.value = SystemDnsSnapshot(
+            isPrivateDnsActive = privateDnsActive,
+            privateDnsServerName = privateDnsHost,
+            systemDnsServers = dnsList,
+            resolvedPrivateDnsIps = immediateIps,
+            networkTransportLabel = transportLabel,
+            updatedAtMs = System.currentTimeMillis()
+        )
+
+        if (privateDnsHost != null) {
+            scope.launch {
+                resolveAndPublish(privateDnsHost, network, dnsList)
+            }
+        }
+    }
+
+    private fun resolveAndPublish(privateDnsHost: String, net: Network, dnsList: List<String>) {
+        val resolved = resolveHostnameOffTunnel(privateDnsHost, net, dnsList)
+        if (resolved.isNotEmpty()) {
+            val merged = (resolved + bootstrapIpsForHostname(privateDnsHost)).distinct()
+            hostnameIpCache[privateDnsHost] = merged
+            val latest = _snapshot.value
+            if (latest.privateDnsServerName == privateDnsHost && latest.resolvedPrivateDnsIps != merged) {
+                _snapshot.value = latest.copy(
+                    resolvedPrivateDnsIps = merged,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
+    }
+
+    private fun extractFilteredDnsServers(props: LinkProperties, excludedVirtualIps: Set<String>): List<String> {
+        return props.dnsServers.mapNotNull { addr ->
+            addr.hostAddress
+                ?.substringBefore('%')
+                ?.takeIf { it.isNotBlank() && !addr.isLoopbackAddress && it !in excludedVirtualIps }
+        }.distinct()
+    }
+
+    private fun extractPrivateDnsInfo(props: LinkProperties): Pair<Boolean, String?> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val host = props.privateDnsServerName
+                ?.let(FirewallPreferences::sanitizeDotHostname)
+                ?.takeIf { it.isNotEmpty() }
+            props.isPrivateDnsActive to host
+        } else {
+            false to null
+        }
     }
 
     /**
@@ -341,6 +457,10 @@ class SystemDnsDetector(context: Context) {
             "dns11.quad9.net" to listOf("9.9.9.11", "149.112.112.11", "2620:fe::11", "2620:fe::fe:11"),
             "dns.adguard-dns.com" to listOf("94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"),
             "dns.adguard.com" to listOf("94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"),
+            "dns-family.adguard.com" to listOf("94.140.14.15", "94.140.15.16", "2a10:50c0::bad1:ff", "2a10:50c0::bad2:ff"),
+            "family.adguard-dns.com" to listOf("94.140.14.15", "94.140.15.16", "2a10:50c0::bad1:ff", "2a10:50c0::bad2:ff"),
+            "dns-unfiltered.adguard.com" to listOf("94.140.14.140", "94.140.14.141", "2a10:50c0::1:ff", "2a10:50c0::2:ff"),
+            "unfiltered.adguard-dns.com" to listOf("94.140.14.140", "94.140.14.141", "2a10:50c0::1:ff", "2a10:50c0::2:ff"),
             "dns.nextdns.io" to listOf("45.90.28.0", "45.90.30.0", "2a07:a8c0::", "2a07:a8c1::"),
             "doh.opendns.com" to listOf("208.67.222.222", "208.67.220.220"),
             "dns.opendns.com" to listOf("208.67.222.222", "208.67.220.220")

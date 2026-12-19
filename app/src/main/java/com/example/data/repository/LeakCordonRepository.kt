@@ -15,6 +15,7 @@ import com.example.data.LeakCordonBackupConfig
 import com.example.data.SanitizedLinkEntity
 import com.example.data.TrafficLogEntity
 import com.example.data.TrafficLogExporter
+import com.example.data.prefs.FilterListStatePrefs
 import com.example.data.prefs.FirewallPreferences
 import com.example.data.prefs.FirewallSettings
 import com.example.data.prefs.ProtectionMode
@@ -26,9 +27,10 @@ import com.example.engine.LinkSanitizerEngine
 import com.example.engine.LocalRuleBundle
 import com.example.engine.RuleEngine
 import com.example.engine.SanitizeResult
-import com.example.worker.FilterListSyncWorker
+import com.example.vpn.LocalFirewallVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.util.UUID
@@ -36,7 +38,8 @@ import java.util.UUID
 class LeakCordonRepository(
     private val context: Context,
     private val dao: FirewallDao = AppDatabase.getInstance(context).firewallDao(),
-    val preferences: FirewallPreferences = FirewallPreferences(context)
+    val preferences: FirewallPreferences = FirewallPreferences(context),
+    val filterListPrefs: FilterListStatePrefs = FilterListStatePrefs(context)
 ) {
 
     val settingsFlow: Flow<FirewallSettings> = preferences.settingsFlow
@@ -56,16 +59,47 @@ class LeakCordonRepository(
 
     fun createRuleEngine(): RuleEngine = FirewallApplication.getRuleEngine(context)
 
+    val compiledRemoteDomainCountFlow: StateFlow<Int> =
+        FirewallApplication.getMappedDomainStore(context).compiledCountFlow
+
     fun getCompiledRemoteDomainCount(): Int =
         FirewallApplication.getMappedDomainStore(context).domainCount
 
     suspend fun ensureFilterListsSeeded() = withContext(Dispatchers.IO) {
         dao.insertFilterListsIfMissing(FilterListEntity.defaultBuiltIns())
+        val lists = dao.getFilterListsOnce()
+        for (item in lists) {
+            if (item.id == FilterListEntity.HAGEZI_PRO_ID && FilterListEntity.isLegacyHageziUrl(item.url)) {
+                dao.updateFilterListUrl(item.id, FilterListEntity.HAGEZI_PRIMARY_URL)
+            }
+            if (filterListPrefs.hasEnabledState(item.id)) {
+                val persistedEnabled = filterListPrefs.isEnabled(item.id, item.isEnabled)
+                if (persistedEnabled != item.isEnabled) {
+                    dao.updateFilterListEnabled(item.id, persistedEnabled)
+                }
+            } else {
+                filterListPrefs.setEnabled(item.id, item.isEnabled)
+            }
+        }
+    }
+
+    suspend fun recompileEnabledListsNow(): Int = withContext(Dispatchers.IO) {
+        val store = FirewallApplication.getMappedDomainStore(context)
+        val lists = dao.getFilterListsOnce()
+        val enabledFiles = lists
+            .filter { filterListPrefs.isEnabled(it.id, it.isEnabled) }
+            .map { store.cacheFileForList(it.id) }
+            .filter { it.isFile && it.length() > 0L }
+        val count = store.compileFromFiles(enabledFiles)
+        FirewallApplication.refreshRuleEngineFilterStore(context)
+        LocalFirewallVpnService.hotReloadRulesIfActive()
+        count
     }
 
     suspend fun toggleFilterList(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        filterListPrefs.setEnabled(id, enabled)
         dao.updateFilterListEnabled(id, enabled)
-        FilterListSyncWorker.triggerLocalRecompile(context)
+        recompileEnabledListsNow()
     }
 
     suspend fun addCustomFilterList(name: String, rawUrl: String): Result<FilterListEntity> =
@@ -87,15 +121,17 @@ class LeakCordonRepository(
                     lastStatus = "Pending sync",
                     isBuiltIn = false
                 )
+                filterListPrefs.setEnabled(entity.id, true)
                 dao.upsertFilterList(entity)
                 entity
             }
         }
 
     suspend fun removeCustomFilterList(id: String) = withContext(Dispatchers.IO) {
+        filterListPrefs.remove(id)
         dao.deleteCustomFilterList(id)
         FirewallApplication.getMappedDomainStore(context).deleteListCache(id)
-        FilterListSyncWorker.triggerLocalRecompile(context)
+        recompileEnabledListsNow()
     }
 
     suspend fun syncInstalledApps() = withContext(Dispatchers.IO) {
@@ -363,14 +399,24 @@ class LeakCordonRepository(
                 val existingLists = dao.getFilterListsOnce().associateBy { it.id }
                 val mergedLists = backup.filterLists.map { restored ->
                     val prev = existingLists[restored.id]
+                    val resolvedUrl = if (restored.id == FilterListEntity.HAGEZI_PRO_ID &&
+                        FilterListEntity.isLegacyHageziUrl(restored.url)
+                    ) {
+                        FilterListEntity.HAGEZI_PRIMARY_URL
+                    } else if (prev != null && prev.isBuiltIn) {
+                        prev.url
+                    } else {
+                        restored.url
+                    }
+                    filterListPrefs.setEnabled(restored.id, restored.isEnabled)
                     if (prev != null) {
                         prev.copy(
                             name = restored.name.ifEmpty { prev.name },
-                            url = if (prev.isBuiltIn) prev.url else restored.url,
+                            url = resolvedUrl,
                             isEnabled = restored.isEnabled
                         )
                     } else {
-                        restored
+                        restored.copy(url = resolvedUrl)
                     }
                 }
                 dao.upsertFilterLists(mergedLists)
@@ -388,7 +434,7 @@ class LeakCordonRepository(
                 dao.upsertAppRules(mergedApps)
             }
 
-            FilterListSyncWorker.triggerLocalRecompile(context)
+            recompileEnabledListsNow()
             "Restored ${backup.customDomainRules.size} rules, ${backup.filterLists.size} lists & ${backup.appRules.size} app policies"
         }
     }

@@ -15,11 +15,28 @@ data class FilterListEntity(
     val isBuiltIn: Boolean = false
 ) {
     companion object {
+        const val HAGEZI_PRO_ID = "hagezi_pro"
+        const val HAGEZI_PRIMARY_URL = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.txt"
+        const val HAGEZI_FALLBACK_URL = "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/domains/pro.txt"
+
+        fun candidateUrlsFor(list: FilterListEntity): List<String> {
+            return if (list.id == HAGEZI_PRO_ID || isLegacyHageziUrl(list.url)) {
+                listOf(HAGEZI_PRIMARY_URL, HAGEZI_FALLBACK_URL)
+            } else {
+                listOf(list.url.trim())
+            }
+        }
+
+        fun isLegacyHageziUrl(url: String): Boolean {
+            return url.contains("cdn.jsdelivr.net", ignoreCase = true) &&
+                url.contains("hagezi", ignoreCase = true)
+        }
+
         fun defaultBuiltIns(): List<FilterListEntity> = listOf(
             FilterListEntity(
-                id = "hagezi_pro",
+                id = HAGEZI_PRO_ID,
                 name = "HaGeZi Multi PRO",
-                url = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/hosts/pro.txt",
+                url = HAGEZI_PRIMARY_URL,
                 isEnabled = true,
                 ruleCount = 0,
                 lastSyncedAt = 0L,

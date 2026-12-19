@@ -84,8 +84,19 @@ class LocalFirewallVpnService : VpnService() {
         var isTunnelActive: Boolean = false
 
         @Volatile
+        private var activeInstance: LocalFirewallVpnService? = null
+
+        @Volatile
         var activeEngineModeLabel: String =
             if (NativeEpollBridge.isAvailable()) "NATIVE EPOLL · 1500 MTU" else "FAST-PATH · 1500 MTU"
+
+        /**
+         * Hot-reloads filter lists, custom rules, and runtime flags without tearing down or
+         * recreating the TUN interface (avoiding transient Private DNS connection popups).
+         */
+        fun hotReloadRulesIfActive() {
+            activeInstance?.hotReloadRulesInMemory()
+        }
     }
 
     private val serviceExceptionHandler = CoroutineExceptionHandler { _, _ ->
@@ -264,8 +275,16 @@ class LocalFirewallVpnService : VpnService() {
         return policy
     }
 
+    private fun hotReloadRulesInMemory() {
+        dnsCache.clear()
+        dotForwarder.resetPool()
+        invalidateFastPathCaches()
+        refreshNotification(force = true)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         repository = LeakCordonRepository(applicationContext)
         screenGuardDetector = ScreenGuardDetector(applicationContext)
         socketUidResolver = SocketUidResolver(applicationContext)
@@ -484,6 +503,7 @@ class LocalFirewallVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
         isTunnelActive = false
         settingsObserverJob?.cancel()
         appRulesObserverJob?.cancel()
@@ -611,7 +631,9 @@ class LocalFirewallVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         val subnet = TunSubnetConfig.generateEphemeral()
         activeSubnet = subnet
-        systemDnsDetector.refreshNow(excludedVirtualIps = subnet.reservedIpSet())
+        // Synchronously resolve system Private DNS IPs BEFORE builder.establish() so Android's
+        // immediate port-853 probe never fails with a transient popup.
+        systemDnsDetector.resolveAndCachePrivateDnsNow(excludedVirtualIps = subnet.reservedIpSet())
 
         val ruleBundle = repository.getLocalRuleBundle()
         latestAllowlistPackages = ruleBundle.bankingPackages
@@ -1547,22 +1569,16 @@ class LocalFirewallVpnService : VpnService() {
         )
 
         val safeModeActive = settings.isPaymentSafeModeCurrentlyActive()
-        val statusMode = when {
-            safeModeActive -> "Payment Safe Mode (3m)"
-            settings.protectionMode == ProtectionMode.PUBLIC_WIFI_GUARD ||
-                networkType == NetworkTransportType.PUBLIC_WIFI -> "Public Wi-Fi Guard"
-            settings.protectionMode == ProtectionMode.STRICT_LOCKDOWN ||
-                screenOffLockdown -> "Strict Lockdown"
-            else -> "Balanced Cordon · ${networkType.name}"
+        val titleText = if (safeModeActive) {
+            "Leak Cordon Active · 3m Pay"
+        } else {
+            getString(R.string.vpn_notification_title)
         }
-
-        val bodyText = "$statusMode · $blockedCount ads & trackers blocked locally"
         val payActionLabel = if (safeModeActive) "End 3m Pay" else "3m Pay"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield_notification)
-            .setContentTitle(getString(R.string.vpn_notification_title))
-            .setContentText(bodyText)
+            .setContentTitle(titleText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -1605,17 +1621,16 @@ class LocalFirewallVpnService : VpnService() {
         )
 
         val safeModeActive = settings.isPaymentSafeModeCurrentlyActive()
-        val payActionLabel = if (safeModeActive) "End 3m Pay" else "3m Pay"
-        val bodyText = if (safeModeActive) {
-            "3m Pay active · Shield paused · Tap Resume to re-enable filter"
+        val titleText = if (safeModeActive) {
+            "Leak Cordon Paused · 3m Pay"
         } else {
-            "Shield paused · Tap Resume to protect IPv4 & IPv6 traffic"
+            getString(R.string.vpn_notification_paused_title)
         }
+        val payActionLabel = if (safeModeActive) "End 3m Pay" else "3m Pay"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield_notification)
-            .setContentTitle(getString(R.string.vpn_notification_paused_title))
-            .setContentText(bodyText)
+            .setContentTitle(titleText)
             .setOngoing(false)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
